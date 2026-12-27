@@ -1,0 +1,20 @@
+{
+  "default": { "tapSound": "sounds/tap.wav", "pressSound": "sounds/press.wav", "clickSound": "sounds/release.wav" },
+  "models": {
+    "Neon": { "image": "neon.png" },
+    "Gemini Neon": { "image": "neon.png" },
+    "Gemini 4 Neon": { "image": "neon.png" },
+    "Helium": { "image": "helium.png" },
+    "Gemini Helium": { "image": "helium.png" },
+    "Gemini 4 Helium": { "image": "helium.png" },
+    "Hydrogen": { "image": "hydrogen.png" },
+    "Gemini Hydrogen": { "image": "hydrogen.png" },
+    "Gemini 4 Hydrogen": { "image": "hydrogen.png" },
+    "Carbon": { "image": "carbon.png" },
+    "Gemini Carbon": { "image": "carbon.png" },
+    "Gemini 4 Carbon": { "image": "carbon.png" },
+    "Argon": { "image": "argon.png" },
+    "Gemini Argon": { "image": "argon.png" },
+    "Gemini 4 Argon": { "image": "argon.png" }
+  }
+}

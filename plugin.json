@@ -1,0 +1,8 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "hakimi-plugin",
+  "displayName": "Hakimi Plugin",
+  "version": "1.2.0",
+  "logo": "assets/logo.png",
+  "description": "Antigravity 哈基米桌面猫猫挂件：支持 Neon/Helium/Carbon/Hydrogen/Orchestrator 随模型换装与 Soul 人格联动、炫彩 Roll 切猫、三段式专属猫味语录、多窗口并行任务一键切窗、提前重置每周额度金色报喜卡、活人感微动画与「！？区区？！」四壁巡逻（Beta）。"
+}
