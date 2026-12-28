@@ -80,5 +80,6 @@ agy plugin validate --strict .
 
 ## 开源协议与致谢
 
+- 完整版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 - 源代码采用 [MIT License](LICENSE)。
 - 第三方素材边界、版权排除说明及致谢名单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

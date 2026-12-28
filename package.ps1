@@ -37,7 +37,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
     $zip = [IO.Compression.ZipFile]::Open($temp,'Create')
     try {
-        $files = @('plugin.json','hooks.json','mcp_config.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','RELEASE.md','HANDOFF.md','scripts/QuotaBuddy.exe','docs/preview.png')
+        $files = @('plugin.json','hooks.json','mcp_config.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','CHANGELOG.md','RELEASE.md','HANDOFF.md','scripts/QuotaBuddy.exe','docs/preview.png')
         $assetFiles = Get-ChildItem -File -Recurse -LiteralPath $assetRoot | Where-Object {
             $_.Extension -notmatch '^\.(tmp|log|bak)$' -and $_.Name -notin @('settings.txt','history.jsonl','alerts.txt','layout.txt','appearance.txt')
         }
