@@ -174,8 +174,13 @@ internal static class DesktopAlert {
 
     static readonly object ActiveToastsLock=new object();
     static readonly HashSet<ToastNotification> ActiveToasts=new HashSet<ToastNotification>();
+    const int ToastBlockedBySettings=unchecked((int)0x803E0111);
 
     internal static bool DispatchWithFallback(string[] appIds,Func<string,Action,bool> trySend,Action onFallback,bool asyncRetryOnThreadPool=true){
+        return DispatchToastWithFallback(appIds,(id,failed)=>trySend(id,()=>failed(null)),onFallback,asyncRetryOnThreadPool);
+    }
+
+    internal static bool DispatchToastWithFallback(string[] appIds,Func<string,Action<Exception>,bool> trySend,Action onFallback,bool asyncRetryOnThreadPool=true){
         int fallbackFired=0;
         Action fireFallback=()=>{
             if(onFallback!=null && Interlocked.Exchange(ref fallbackFired,1)==0){
@@ -187,11 +192,15 @@ internal static class DesktopAlert {
         sendFrom=index=>{
             for(int i=index;i<appIds.Length;i++){
                 int nextIndex=i+1;
-                int failedOnce=0;
-                int state=0; // 0 = in-flight, 1 = accepted, -1 = failed-before-return
-                Action onAsyncFailed=()=>{
-                    if(Interlocked.Exchange(ref failedOnce,1)!=0)return;
-                    if(Interlocked.CompareExchange(ref state,-1,0)==0)return;
+                // Failed may run before Show returns, or later on a WinRT thread.
+                int state=0; // 0 = in-flight, 1 = accepted, -1 = retry, -2 = blocked
+                Action<Exception> onAsyncFailed=error=>{
+                    bool blocked=error!=null && error.HResult==ToastBlockedBySettings;
+                    int failure=blocked?-2:-1;
+                    int previous=Interlocked.CompareExchange(ref state,failure,0);
+                    if(previous!=0 && Interlocked.CompareExchange(ref state,failure,1)!=1)return;
+                    if(blocked){fireFallback();return;}
+                    if(previous==0)return;
                     Action next=()=>{
                         if(nextIndex<appIds.Length)sendFrom(nextIndex);
                         else fireFallback();
@@ -200,9 +209,10 @@ internal static class DesktopAlert {
                     else next();
                 };
                 bool accepted=false;
-                try{accepted=trySend(appIds[i],onAsyncFailed);}catch(Exception){}
-                if(!accepted)continue;
-                if(Interlocked.CompareExchange(ref state,1,0)==0)return true;
+                try{accepted=trySend(appIds[i],onAsyncFailed);}catch(Exception ex){onAsyncFailed(ex);}
+                int result=Interlocked.CompareExchange(ref state,accepted?1:-1,0);
+                if(result==-2)return false;
+                if(result==0 && accepted)return true;
             }
             fireFallback();
             return false;
@@ -215,7 +225,10 @@ internal static class DesktopAlert {
         bool effectiveSilent=silent || GlobalVolumePercent<=0;
         var sink=TestToastSink;
         if(sink!=null){
-            sink(title??"",body??"",effectiveSilent,tag??"");
+            DispatchToastWithFallback(new[]{AppId,FallbackAppId},(appId,failed)=>{
+                sink(title??"",body??"",effectiveSilent,tag??"");
+                return true;
+            },onFallback,false);
             return;
         }
         ThreadPool.QueueUserWorkItem(_=>{
@@ -242,7 +255,7 @@ internal static class DesktopAlert {
     static bool ShowToastInternal(string title,string body,string iconPath,bool effectiveSilent,string tag,Action onActivated,Action onFallback){
         EnsureRegistered(iconPath);
         string xml=BuildToastXml(title,body,iconPath,effectiveSilent);
-        return DispatchWithFallback(new[]{AppId,FallbackAppId},(appId,onAsyncFailed)=>{
+        return DispatchToastWithFallback(new[]{AppId,FallbackAppId},(appId,onAsyncFailed)=>{
             var doc=new XmlDocument();
             doc.LoadXml(xml);
             var toast=new ToastNotification(doc);
@@ -256,17 +269,20 @@ internal static class DesktopAlert {
                 ActiveToasts.Add(toast);
             }
             toast.Dismissed+=(sender,args)=>release();
-            toast.Failed+=(sender,args)=>{
+            Action<Exception> failed=error=>{
                 release();
-                ErrorLog.Write("DesktopAlert.ToastFailed","appId="+appId+" error="+args.ErrorCode);
-                onAsyncFailed();
+                onAsyncFailed(error);
+                ErrorLog.Write("DesktopAlert.ToastFailed","appId="+appId+" error="+error);
             };
+            toast.Failed+=(sender,args)=>failed(args.ErrorCode);
             toast.Activated+=(sender,args)=>{
                 release();
                 if(onActivated!=null){try{onActivated();}catch(Exception){}}
             };
-            ToastNotificationManager.CreateToastNotifier(appId).Show(toast);
-            return true;
+            try{
+                ToastNotificationManager.CreateToastNotifier(appId).Show(toast);
+                return true;
+            }catch(Exception ex){failed(ex);return false;}
         },onFallback,true);
     }
 
@@ -403,6 +419,41 @@ internal static class DesktopAlert {
         return scaled;
     }
 
+    // BuildChimeWav and NormalizeToCanonicalPcmWav both produce a 44-byte header.
+    internal static bool TryParseCanonicalPcm(byte[] wav,out GestureOutput.Format format,out int dataLength){
+        format=default(GestureOutput.Format);
+        dataLength=0;
+        if(wav==null || wav.Length<=44 || BitConverter.ToUInt32(wav,0)!=0x46464952 ||
+           BitConverter.ToInt32(wav,4)!=wav.Length-8 || BitConverter.ToUInt32(wav,8)!=0x45564157 ||
+           BitConverter.ToUInt32(wav,12)!=0x20746d66 || BitConverter.ToInt32(wav,16)!=16 ||
+           BitConverter.ToUInt32(wav,36)!=0x61746164 || BitConverter.ToInt32(wav,40)!=wav.Length-44)return false;
+        var pcm=new GestureOutput.Format{
+            tag=BitConverter.ToUInt16(wav,20),channels=BitConverter.ToUInt16(wav,22),
+            rate=BitConverter.ToUInt32(wav,24),bytesPerSecond=BitConverter.ToUInt32(wav,28),
+            align=BitConverter.ToUInt16(wav,32),bits=BitConverter.ToUInt16(wav,34)
+        };
+        if(pcm.tag!=1 || pcm.channels==0 || pcm.rate==0 || pcm.bits==0 || pcm.bits%8!=0 ||
+           pcm.align!=pcm.channels*(pcm.bits/8) || pcm.bytesPerSecond!=(long)pcm.rate*pcm.align ||
+           (wav.Length-44)%pcm.align!=0)return false;
+        format=pcm;
+        dataLength=wav.Length-44;
+        return true;
+    }
+
+    static void PlayPcmWaveOut(byte[] wav){
+        GestureOutput.Format format;
+        int length;
+        if(!TryParseCanonicalPcm(wav,out format,out length))throw new InvalidDataException("Invalid PCM WAV header");
+        GestureOutput.PlayPcmWaveOut(wav,wav.Length-length,format,null);
+    }
+
+    static void PlayPcm(byte[] wav,string source){
+        try{PlayPcmWaveOut(wav);return;}
+        catch(Exception ex){ErrorLog.Write(source,ex);}
+        using(var stream=new MemoryStream(wav,false))
+        using(var player=new SoundPlayer(stream))player.PlaySync();
+    }
+
     internal static void PlayWavFile(string filePath,ChimeKind fallbackKind){
         var sink=TestChimeSink;
         if(sink!=null){
@@ -420,18 +471,15 @@ internal static class DesktopAlert {
                 try{
                     byte[] canonical=NormalizeToCanonicalPcmWav(filePath);
                     if(canonical!=null){
-                        byte[] playBytes=ScalePcmWav(canonical,vol);
-                        using(var stream=new MemoryStream(playBytes,false))
-                        using(var player=new SoundPlayer(stream)){
-                            player.PlaySync();
-                        }
+                        PlayPcm(ScalePcmWav(canonical,vol),"DesktopAlert.PlayWavFile");
                         return;
                     }
                     using(var player=new SoundPlayer(filePath)){
                         player.PlaySync();
                     }
-                }catch(Exception){
-                    try{PlayChime(fallbackKind);}catch(Exception){}
+                }catch(Exception ex){
+                    ErrorLog.Write("DesktopAlert.PlayWavFile",ex);
+                    PlayChime(fallbackKind);
                 }
             }
         });
@@ -455,12 +503,8 @@ internal static class DesktopAlert {
         byte[] playBytes=ScalePcmWav(wav,vol);
         ThreadPool.QueueUserWorkItem(_=>{
             lock(ChimePlayLock){
-                try{
-                    using(var stream=new MemoryStream(playBytes,false))
-                    using(var player=new SoundPlayer(stream)){
-                        player.PlaySync();
-                    }
-                }catch(Exception){}
+                try{PlayPcm(playBytes,"DesktopAlert.PlayChime");}
+                catch(Exception ex){ErrorLog.Write("DesktopAlert.PlayChime",ex);}
             }
         });
     }

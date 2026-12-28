@@ -1,15 +1,18 @@
-# Hakimi Plugin v1.2.0
+# Hakimi Plugin v1.2.1
 
-Windows x64 版（2026-12-27）。首次正式开源发布，基于 `v1.1.2` 稳定性加固底盘，新增四项高感知互动体验与三段式专属语录升级。
+Windows x64 版（2026-12-28 20:51）。针对音频播放链路、任务完成语音漏播与 Windows 通知拦截场景的专项热修。
 
-## 本版亮点
+## 本版修复
 
-- **官方提前重置每周额度 · 金色报喜卡**：新增 15 分钟低频巡检与提前／部分周额重置检测（含同周期二次跳升去重）、4 音欢快和弦与金色渐变报喜卡，后台触发回前台自动补播。
-- **多窗口并行任务角标 + 待批一键切窗**：头顶角标升级为可点击状态胶囊（`N 任务` / 琥珀色 `待批 N`），点击弹出多窗口状态看板支持一键切窗；单窗口自动跳过跨窗探测。
-- **活人感微动画 + 低周额（`<15%`）表情**：新增待机轻眨眼／轻抖耳、干活轻抖耳、空闲 5 分钟打瞌睡飘浮 `z Z Z` 及周额 `<15%` 表情，对无独立差分图的定制立绘自动平滑降级。
-- **「！？区区？！」区形态 + 四壁贴墙爬行巡逻（Beta）**：右键菜单与设置窗口一键切换 `好女孩` ↔ `！？区区？！ (Beta)`，基于原生 `WS_CHILD` 架构实现零重排滑行、四壁贴合旋转、速度控制、整圈巡逻与 24 FPS 干活动画。
-- **三段式气泡点击 + 模型专属猫味语录**：余额气泡支持点击猫猫或直接点击气泡切入语录、再点收起；全新 36 条带猫味语录库新增 `Neon / Helium / Carbon / Hydrogen / Orchestrator` 专属标签与编辑器分段选择器，避免跨角色串台。
-- **全套稳定性与托盘兼容加固**：包含托盘右键不消失修复（`IsTransientHostMenu`）、子代理耗时归并、幂等 `.ledger` 队列、异常日志脱敏轮转（`error.log`）、音量 0% 静音 Toast 及异步失败兜底。
+- **修复任务完成语音漏播与并发/后台结算漏响**：
+  - `DesktopAlert.PlayWavFile` / `PlayChime` 改用每次新建句柄的直连 WinMM `waveOutOpen(WAVE_MAPPER)` 播放（校验 `WHDR_DONE`、有限超时保护与延迟安全释放），彻底避免 `SoundPlayer` 吞掉短 WAV（如 400ms 语音）；失败才回退 `SoundPlayer` 并把异常写入 `error.log`。
+  - 新增 `TurnUsage.LatestNoticeUtc` 与 `Widget.AlertForNotice`：单会话 `Stop` 结算后即便存在其他并发或残留 `.turn` 仍立即播报完成语音；后台结算通过 `balanceChanged` 立即唤醒播报并保留前台消耗气泡，同时严格去重绝不双响。
+- **修复长跑／休眠唤醒／切设备后戳猫音效失灵**：
+  - `GestureOutput` 写入失败自动关闭重建句柄并重试一次；`GestureAudio.InvalidateDevice()` 在系统休眠恢复（`PowerModes.Resume`）与锁屏解锁（`SessionUnlock`）时主动重建默认音频输出设备。
+- **修复 `0x803E0111` 通知拦截延迟与周额重置双响**：
+  - Windows 通知被系统设置拦截（`HRESULT 0x803E0111`）时立即短路二次 `FallbackAppId` 重试并第一时间触发音频回退；`WeeklyReset` 报喜改为静音 Toast + 单次和弦播放，彻底消除双响。
+- **回归测试扩充**：
+  - 在 `tests/CompanionAudit.cs` 与 `tests/SoundAudit.cs` 新增并发/后台结算语音、残留 peer 过期防复响、`WeeklyReset` 拦截单响、`0x803E0111` 快速回退、`GestureAudio` 设备失效重建与 PCM 格式边界测试。
 
 ## 安装方式
 
@@ -17,4 +20,4 @@ Windows x64 版（2026-12-27）。首次正式开源发布，基于 `v1.1.2` 稳
 agy plugin install https://github.com/CyanideNahida/Hakimi-Plugin.git
 ```
 
-或下载 Release 附件中的 `hakimi-plugin-1.2.0-windows-x64.zip` 与 `.sha256` 校验后解压执行 `agy plugin install .\hakimi-plugin`。
+或下载 Release 附件中的 `hakimi-plugin-1.2.1-windows-x64.zip` 与 `.sha256` 校验后解压执行 `agy plugin install .\hakimi-plugin`。

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -37,6 +38,7 @@ internal static class CompanionAudit {
         TestMcpTools();
         TestTurnActiveAndSayRelay();
         TestUsageCardVisualLayout();
+        TestSettlementAlerts();
         TestWidgetIntegration();
     }
 
@@ -276,6 +278,102 @@ internal static class CompanionAudit {
         }finally{if(Directory.Exists(dir))Directory.Delete(dir,true);}
     }
 
+    static void PumpMs(int ms){
+        var frame=new DispatcherFrame();
+        var t=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};
+        t.Tick+=(s,e)=>{t.Stop();frame.Continue=false;};
+        t.Start();
+        Dispatcher.PushFrame(frame);
+    }
+    static void WaitUntil(Func<bool> done,int maxMs){
+        var limit=System.Diagnostics.Stopwatch.StartNew();
+        while(!done() && limit.ElapsedMilliseconds<maxMs)PumpMs(20);
+    }
+    static void TestSettlementAlerts(){
+        string dir=Path.Combine(Path.GetTempPath(),"qb-settlements-"+Guid.NewGuid().ToString("N"));
+        string sounds=Path.Combine(dir,"sounds");
+        string turns=Path.Combine(dir,"turns");
+        var toasts=new List<string>();
+        var chimes=new List<ChimeKind>();
+        DesktopAlert.TestToastSink=(title,body,silent,tag)=>{
+            toasts.Add(silent?tag:"audible:"+tag);
+            throw new COMException("Notifications blocked",unchecked((int)0x803E0111));
+        };
+        DesktopAlert.TestChimeSink=chimes.Add;
+        try{
+            Directory.CreateDirectory(sounds);
+            string voice=Guid.NewGuid().ToString("N")+".wav";
+            File.WriteAllBytes(Path.Combine(sounds,voice),DesktopAlert.BuildChimeWav(ChimeKind.TurnComplete));
+            File.WriteAllLines(Path.Combine(sounds,"settings.txt"),new[]{"custom","","","","",voice,"done.wav","","","",""});
+            var type=typeof(Widget);
+            foreach(bool background in new[]{false,true}){
+                toasts.Clear();chimes.Clear();
+                using(var widget=new Widget(null,w=>new Quota.Balance{Error="test"},Path.Combine(dir,"appearance.txt"),turnFolder:turns)){
+                    ((DispatcherTimer)type.GetField("tick",Private).GetValue(widget)).Stop();
+                    ((CustomSounds)type.GetField("customSounds",Private).GetValue(widget)).Load();
+                    type.GetField("checkingApproval",Private).SetValue(widget,true);
+                    type.GetField("leader",Private).SetValue(widget,true);
+                    try{
+                        if(!background){
+                            var now=DateTimeOffset.UtcNow;
+                            string week=now.AddDays(4).ToString("o"),five=now.AddHours(3).ToString("o");
+                            widget.HandleQuotaGroups(MakeGroups(0.50m,five,0.30m,week));
+                            widget.HandleQuotaGroups(MakeGroups(0.50m,five,0.80m,week));
+                            Check(toasts.SequenceEqual(new[]{"weekly_reset"}) && chimes.SequenceEqual(new[]{ChimeKind.WeeklyReset}),
+                                "Blocked weekly reset toast must be silent and play exactly one festive chime");
+                            toasts.Clear();chimes.Clear();
+                        }
+                        Guid peer=Guid.NewGuid(),done=Guid.NewGuid();
+                        Func<TurnUsage.Sample> capture=()=>new TurnUsage.Sample();
+                        TurnUsage.Record(turns,peer,false,true,capture);
+                        TurnUsage.Record(turns,done,false,true,capture);
+                        widget.SetAgentWorking(true);
+                        Check(TurnUsage.Record(turns,done,true,true,capture) && TurnUsage.CountActiveTurns(turns,DateTime.UtcNow)==1,
+                            "The settled conversation must leave one live peer");
+                        var check=type.GetMethod("CheckActivity",Private);
+                        if(background){
+                            type.GetField("nextDiscovery",Private).SetValue(widget,TimeSpan.MaxValue);
+                            type.GetField("nextActiveCheck",Private).SetValue(widget,DateTime.MaxValue);
+                            ((System.Threading.EventWaitHandle)type.GetField("balanceChanged",Private).GetValue(widget)).Set();
+                            widget.FollowWindow(IntPtr.Zero);
+                            WaitUntil(()=>!(bool)type.GetField("checkingActive",Private).GetValue(widget),2000);
+                            Check(chimes.Count==1 && Directory.GetFiles(turns,"*.notice").Length==1,
+                                "A hidden widget must alert on settlement and keep the usage notice queued");
+                            // Simulate returning after the 3s audio cooldown.
+                            type.GetField("lastTurnChimeAt",Private).SetValue(widget,TimeSpan.MinValue);
+                        }
+                        type.GetField("shown",Private).SetValue(widget,true);
+                        check.Invoke(widget,null);
+                        Check((bool)type.GetField("agentWorking",Private).GetValue(widget) && Directory.GetFiles(turns,"*.notice").Length==0 &&
+                            chimes.SequenceEqual(new[]{ChimeKind.TurnComplete}) && toasts.SequenceEqual(new[]{"turn_done"}),
+                            "A settled turn plays its custom voice once despite a live peer and a blocked silent toast");
+                        File.SetLastWriteTimeUtc(Path.Combine(turns,peer.ToString("N")+".turn"),DateTime.UtcNow.AddMinutes(-6));
+                        type.GetField("lastTurnChimeAt",Private).SetValue(widget,TimeSpan.MinValue);
+                        widget.SetAgentWorking(false);
+                        Check(!(bool)type.GetField("turnCompletePending",Private).GetValue(widget) && chimes.Count==1 && toasts.Count==1,
+                            "A stale peer expiring after the cooldown must not rearm the same completion");
+                        // Reverse the ordering for a new turn: the idle scan wins the race with its notice.
+                        PumpMs(25);
+                        widget.SetAgentWorking(true);
+                        var next=Guid.NewGuid();
+                        TurnUsage.Record(turns,next,false,true,capture);
+                        TurnUsage.Record(turns,next,true,true,capture);
+                        widget.SetAgentWorking(false);
+                        Check((bool)type.GetField("turnCompletePending",Private).GetValue(widget),"New work rearms the idle fallback");
+                        type.GetField("nextCheck",Private).SetValue(widget,DateTime.MinValue);
+                        check.Invoke(widget,null);
+                        Check(!(bool)type.GetField("turnCompletePending",Private).GetValue(widget) &&
+                            chimes.Count==2 && toasts.Count==2,"A replacement notice supersedes an already scheduled idle fallback");
+                    }finally{type.GetField("leader",Private).SetValue(widget,false);}
+                }
+            }
+        }finally{
+            DesktopAlert.TestToastSink=null;
+            DesktopAlert.TestChimeSink=null;
+            if(Directory.Exists(dir))Directory.Delete(dir,true);
+        }
+    }
+
     static void TestWidgetIntegration(){
         string dir=Path.Combine(Path.GetTempPath(),"qb-widget-companion-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -299,20 +397,13 @@ internal static class CompanionAudit {
                 var debounceTimer=(DispatcherTimer)type.GetField("turnCompleteDebounce",Private).GetValue(widget);
                 bool fakeDiskActive=false;
                 type.GetField("hasActiveTurn",Private).SetValue(widget,(Func<bool>)(()=>fakeDiskActive));
-                Action<int> pumpMs=ms=>{
-                    var frame=new DispatcherFrame();
-                    var t=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};
-                    t.Tick+=(s,e)=>{t.Stop();frame.Continue=false;};
-                    t.Start();
-                    Dispatcher.PushFrame(frame);
-                };
                 // Drain any pending Dispatcher work queued by earlier tests so debounce timing is deterministic.
-                pumpMs(20);
+                PumpMs(20);
                 toasts.Clear();chimes.Clear();
                 Check(badge.Visibility==Visibility.Collapsed,"working badge hidden while idle");
                 widget.SetAgentWorking(true);
                 Check(badge.Visibility==Visibility.Visible,"working badge visible when agent is active");
-                // Subagent/child notice arriving while main turn is active must not schedule completion sound.
+                // A busy pulse alone must not schedule the idle fallback.
                 type.GetMethod("ScheduleTurnCompleteAlert",Private).Invoke(widget,null);
                 Check(!(bool)type.GetField("turnCompletePending",Private).GetValue(widget),
                     "active turn must suppress scheduling turn-complete alert");
@@ -322,28 +413,24 @@ internal static class CompanionAudit {
                     "working badge hides and breathing transform resets when idle");
                 Check(toasts.Count==0 && chimes.Count==0 && (bool)type.GetField("turnCompletePending",Private).GetValue(widget),
                     "turn completion arms idle debounce instead of firing immediately");
-                pumpMs(40);
+                PumpMs(40);
                 widget.SetAgentWorking(true);
                 Check(!(bool)type.GetField("turnCompletePending",Private).GetValue(widget),
                     "resuming work cancels pending turn-complete alert");
                 // Shrink debounce window for fast expiry checks.
                 debounceTimer.Interval=TimeSpan.FromMilliseconds(100);
-                pumpMs(160);
+                PumpMs(160);
                 Check(toasts.Count==0 && chimes.Count==0,"cancelled completion alert never fires after resuming work");
-                Action<Func<bool>,int> waitUntil=(cond,maxMs)=>{
-                    var limit=System.Diagnostics.Stopwatch.StartNew();
-                    while(!cond() && limit.ElapsedMilliseconds<maxMs)pumpMs(20);
-                };
                 // If a new PreInvocation landed on disk right before debounce expires, alert cancels and re-enters working state.
                 fakeDiskActive=true;
                 widget.SetAgentWorking(false);
-                waitUntil(()=>(bool)type.GetField("agentWorking",Private).GetValue(widget),1200);
+                WaitUntil(()=>(bool)type.GetField("agentWorking",Private).GetValue(widget),1200);
                 Check(toasts.Count==0 && chimes.Count==0 && (bool)type.GetField("agentWorking",Private).GetValue(widget),
                     "live disk turn detected on debounce expiry suppresses alert and restores working state");
                 // Final idle settles cleanly and notifies exactly once.
                 fakeDiskActive=false;
                 widget.SetAgentWorking(false);
-                waitUntil(()=>toasts.Count(t=>t.Item4=="turn_done")+chimes.Count(c=>c==ChimeKind.TurnComplete)>=1,1200);
+                WaitUntil(()=>toasts.Count(t=>t.Item4=="turn_done")+chimes.Count(c=>c==ChimeKind.TurnComplete)>=1,1200);
                 Check(toasts.Count(t=>t.Item4=="turn_done")+chimes.Count(c=>c==ChimeKind.TurnComplete)==1,
                     "turn completion notifies exactly once after idle debounce settles");
                 // A delayed .notice settled BEFORE the last chime (e.g. consumed when returning from background)

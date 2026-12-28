@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -13,7 +14,78 @@ internal static class SoundAudit {
     static void Save(CustomSounds settings,bool enabled,SoundClip down,SoundClip up){
         Task.Run(()=>settings.SaveAsync(enabled,down,up,CancellationToken.None)).GetAwaiter().GetResult();
     }
+    static void CheckDeviceInvalidation(){
+        var events=new List<string>();
+        using(var started=new ManualResetEvent(false))
+        using(var resume=new ManualResetEvent(false))
+        using(var finished=new ManualResetEvent(false))
+        using(var audio=new GestureAudio((path,cancelled)=>{
+            if(path=="old"){
+                started.Set();
+                if(resume.WaitOne(2000) && cancelled())events.Add("cancelled");
+                return false;
+            }
+            events.Add(path);
+            if(path=="new")finished.Set();
+            return true;
+        },()=>{},()=>events.Add("close"))){
+            audio.Enqueue("old","stale fallback");
+            Check(started.WaitOne(2000),"GestureAudio must start the old clip");
+            audio.Enqueue("stale release");
+            audio.InvalidateDevice();
+            audio.BeginGesture(); // A fresh press must not downgrade the queued close to a reset.
+            audio.Enqueue("new");
+            resume.Set();
+            Check(finished.WaitOne(2000) && events.SequenceEqual(new[]{"cancelled","close","new"}),
+                "Invalidation must cancel old playback, close on the worker and play the next clip without stale audio");
+        }
+    }
+    static void CheckToastBlocked(){
+        var ids=new[]{"primary","secondary"};
+        var blocked=new COMException("Notifications blocked",unchecked((int)0x803E0111));
+        int attempts=0,fallbacks=0;
+        bool sent=DesktopAlert.DispatchWithFallback(ids,(id,fail)=>{
+            attempts++;throw blocked;
+        },()=>fallbacks++,false);
+        Check(!sent && attempts==1 && fallbacks==1,"Blocked Show must fall back once without retrying another AppId");
+
+        attempts=fallbacks=0;
+        Action<Exception> failed=null;
+        sent=DesktopAlert.DispatchToastWithFallback(ids,(id,fail)=>{
+            attempts++;failed=fail;return true;
+        },()=>fallbacks++,false);
+        Check(sent && failed!=null && fallbacks==0,"Accepted Toast waits for a Failed event");
+        failed(blocked);failed(blocked);
+        Check(attempts==1 && fallbacks==1,"Blocked Failed events must skip AppId retry and fire fallback only once");
+
+        attempts=fallbacks=0;
+        sent=DesktopAlert.DispatchToastWithFallback(ids,(id,fail)=>{
+            attempts++;fail(blocked);return true;
+        },()=>fallbacks++,false);
+        Check(!sent && attempts==1 && fallbacks==1,"A blocked Failed event during Show must also short-circuit retries");
+
+        attempts=fallbacks=0;
+        sent=DesktopAlert.DispatchToastWithFallback(ids,(id,fail)=>{
+            attempts++;
+            if(id==ids[0])fail(new COMException("Other failure",unchecked((int)0x80004005)));
+            return true;
+        },()=>fallbacks++,false);
+        Check(sent && attempts==2 && fallbacks==0,"Other Toast errors must still try the second AppId");
+
+        attempts=fallbacks=0;
+        sent=DesktopAlert.DispatchToastWithFallback(ids,(id,fail)=>{
+            attempts++;failed=fail;return true;
+        },()=>fallbacks++,false);
+        var firstFailure=failed;
+        firstFailure(new InvalidOperationException());
+        firstFailure(blocked);
+        Check(sent && attempts==2 && fallbacks==0,"A delayed retryable failure starts exactly one secondary send");
+        failed(blocked);
+        Check(fallbacks==1,"A blocked secondary send fires the fallback once");
+    }
     internal static void Run(){
+        CheckDeviceInvalidation();
+        CheckToastBlocked();
         string folder=Path.Combine(Path.GetTempPath(),"qb-sound-audit-"+Guid.NewGuid().ToString("N"));
         var assets=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\assets"));
         try{
@@ -89,6 +161,15 @@ internal static class SoundAudit {
                 byte[] canonical=DesktopAlert.NormalizeToCanonicalPcmWav(settings.TurnComplete.Path);
                 Check(canonical!=null && canonical.Length>44 && BitConverter.ToInt32(canonical,16)==16 && BitConverter.ToInt16(canonical,20)==1,
                     "NormalizeToCanonicalPcmWav produces standard 44-byte PCM WAV header");
+                GestureOutput.Format format;
+                int dataLength;
+                Check(DesktopAlert.TryParseCanonicalPcm(canonical,out format,out dataLength) &&
+                    format.tag==1 && format.rate==48000 && format.channels==2 && format.bits==16 &&
+                    format.align==4 && format.bytesPerSecond==192000 && dataLength==canonical.Length-44,
+                    "TurnComplete waveOut must use the exact 48 kHz stereo PCM format and omit the WAV header");
+                Array.Resize(ref canonical,canonical.Length-4);
+                Check(!DesktopAlert.TryParseCanonicalPcm(canonical,out format,out dataLength),
+                    "waveOut must reject a truncated sample buffer before handing it to the driver");
                 string orphanGuid=Path.Combine(folder,"sounds",Guid.NewGuid().ToString("N")+".wav");
                 string keepUser=Path.Combine(folder,"sounds","keep-me.wav");
                 File.WriteAllBytes(orphanGuid,new byte[]{1,2,3,4});
@@ -187,6 +268,9 @@ internal static class SoundAudit {
                 var callArgs=new object[]{mono44,null};
                 var anySamples=(byte[])readAny.Invoke(null,callArgs);
                 Check(anySamples!=null && anySamples.Length==8,"ReadAnyPcm16 must parse non-48kHz mono 16-bit PCM WAV");
+                Check(DesktopAlert.TryParseCanonicalPcm(File.ReadAllBytes(mono44),out format,out dataLength) &&
+                    format.rate==44100 && format.channels==1 && format.align==2 && format.bytesPerSecond==88200 && dataLength==8,
+                    "Alert playback must also honor the original format of 44.1 kHz mono clips");
             }
         }finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
     }

@@ -1,6 +1,6 @@
 # Hakimi Plugin 维护交接报告
 
-**Hakimi Plugin**（`hakimi-plugin`）面向 Windows x64 版 Antigravity 桌面应用。本报告对应 `v1.2.0`。仓库根目录即插件根目录，Git 中随源码提交预编译 `scripts/QuotaBuddy.exe`，支持直接通过仓库 HTTPS 地址安装。
+**Hakimi Plugin**（`hakimi-plugin`）面向 Windows x64 版 Antigravity 桌面应用。本报告对应 `v1.2.1`。仓库根目录即插件根目录，Git 中随源码提交预编译 `scripts/QuotaBuddy.exe`，支持直接通过仓库 HTTPS 地址安装。
 
 ## 版本与标识约定
 

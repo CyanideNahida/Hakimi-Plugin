@@ -34,7 +34,7 @@ internal static class TurnUsage {
     }
     static readonly TimeSpan PeerActiveWindow=TimeSpan.FromMinutes(5);
     static readonly TimeSpan WaitingActiveWindow=TimeSpan.FromMinutes(15);
-    static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    internal static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "QuotaBuddy","turns-"+Process.GetCurrentProcess().SessionId);
     static readonly string MutexName=@"Local\QuotaBuddyTurns-"+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
     internal static readonly string BalanceChangedName=MutexName+"-BalanceChanged";
@@ -638,22 +638,38 @@ internal static class TurnUsage {
             result+sessionTag);
         return true;
     }
+    static DateTime NoticeTime(string name,DateTime mtime){
+        long ticks;
+        return long.TryParse(name.Substring(0,19),NumberStyles.Integer,CultureInfo.InvariantCulture,out ticks)
+            && ticks>0 && ticks<=DateTime.MaxValue.Ticks?new DateTime(ticks,DateTimeKind.Utc):mtime;
+    }
+    // Background alerts must leave the notices queued for the foreground usage bubble.
+    internal static DateTime LatestNoticeUtc(string folder){
+        var latest=DateTime.MinValue;
+        var cutoff=DateTime.UtcNow.AddHours(-1);
+        try{
+            if(!Directory.Exists(folder))return latest;
+            foreach(var file in new DirectoryInfo(folder).EnumerateFiles("*.notice")){
+                if(!StateName.IsMatch(file.Name) || file.LastWriteTimeUtc<cutoff)continue;
+                var settled=NoticeTime(file.Name,file.LastWriteTimeUtc);
+                if(settled>latest)latest=settled;
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return latest;
+    }
     internal static string NextNotice(){DateTime ignored;return NextNotice(out ignored);}
-    internal static string NextNotice(out DateTime settledUtc){
+    internal static string NextNotice(out DateTime settledUtc){return NextNotice(Folder,out settledUtc);}
+    internal static string NextNotice(string folder,out DateTime settledUtc){
         settledUtc=DateTime.MinValue;
         try{
-            if(!Directory.Exists(Folder))return null;
-            foreach(string path in Directory.EnumerateFiles(Folder,"*.notice").OrderBy(x=>x,StringComparer.Ordinal)){
+            if(!Directory.Exists(folder))return null;
+            foreach(string path in Directory.EnumerateFiles(folder,"*.notice").OrderBy(x=>x,StringComparer.Ordinal)){
                 string name=Path.GetFileName(path);
                 if(!StateName.IsMatch(name))continue;
                 try{
                     var mtime=File.GetLastWriteTimeUtc(path);
                     if(mtime<DateTime.UtcNow.AddHours(-1)){File.Delete(path);continue;}
-                    long ticks;
-                    if(name.Length>=19 && long.TryParse(name.Substring(0,19),NumberStyles.Integer,CultureInfo.InvariantCulture,out ticks) && ticks>0)
-                        settledUtc=new DateTime(ticks,DateTimeKind.Utc);
-                    else
-                        settledUtc=mtime;
+                    settledUtc=NoticeTime(name,mtime);
                     string text=ReadTextShared(path);File.Delete(path);return text;
                 }catch(IOException){}catch(UnauthorizedAccessException){}
             }

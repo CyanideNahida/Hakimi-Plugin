@@ -1,14 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using WaveBuffer=System.Collections.Generic.KeyValuePair<System.IntPtr,System.Runtime.InteropServices.GCHandle>;
 
 // PCM buffers submitted to one output device are played consecutively by Windows.
 internal sealed class GestureOutput : IDisposable {
     [StructLayout(LayoutKind.Sequential,Pack=2)]
-    struct Format {
+    internal struct Format {
         public ushort tag,channels;
         public uint rate,bytesPerSecond;
         public ushort align,bits,extra;
@@ -30,17 +32,34 @@ internal sealed class GestureOutput : IDisposable {
     [DllImport("winmm.dll",CharSet=CharSet.Unicode,EntryPoint="mciSendStringW",ExactSpelling=true)]
     static extern uint Mci(string command,StringBuilder result,int capacity,IntPtr callback);
     static readonly uint HeaderSize=(uint)Marshal.SizeOf(typeof(Header));
+    static readonly int FlagsOffset=(int)Marshal.OffsetOf(typeof(Header),"flags");
+    const uint WaveMapper=UInt32.MaxValue,CallbackEvent=0x50000,StillPlaying=33,InvalidHandle=5;
+    const int HeaderDone=1;
+    static readonly List<Func<bool>> PendingCloses=new List<Func<bool>>();
     readonly Dictionary<string,byte[]> clips=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
     readonly Queue<string> clipOrder=new Queue<string>();
-    readonly Queue<KeyValuePair<IntPtr,GCHandle>> queued=new Queue<KeyValuePair<IntPtr,GCHandle>>();
-    readonly AutoResetEvent completed=new AutoResetEvent(false);
+    Queue<WaveBuffer> queued=new Queue<WaveBuffer>();
+    AutoResetEvent completed;
     IntPtr device;
     internal volatile int VolumePercent=100;
 
+    static void CheckWaveResult(string operation,uint result){
+        if(result!=0)throw new InvalidOperationException(operation+" failed (MMRESULT "+result+")");
+    }
+    static IntPtr Open(Format format,AutoResetEvent done){
+        lock(PendingCloses)PendingCloses.RemoveAll(retry=>retry());
+        IntPtr opened;
+        CheckWaveResult("waveOutOpen",waveOutOpen(out opened,WaveMapper,ref format,
+            done.SafeWaitHandle.DangerousGetHandle(),IntPtr.Zero,CallbackEvent));
+        if(opened==IntPtr.Zero)throw new InvalidOperationException("waveOutOpen returned a null device");
+        return opened;
+    }
     internal void Prepare(){
         if(device!=IntPtr.Zero)return;
         var pcm=new Format{tag=1,channels=2,rate=48000,bytesPerSecond=192000,align=4,bits=16};
-        waveOutOpen(out device,UInt32.MaxValue,ref pcm,completed.SafeWaitHandle.DangerousGetHandle(),IntPtr.Zero,0x50000); // CALLBACK_EVENT
+        completed=new AutoResetEvent(false);
+        try{device=Open(pcm,completed);}
+        finally{if(device==IntPtr.Zero)completed.Dispose();}
     }
     // Media Foundation may add metadata chunks ahead of the PCM samples.
     byte[] ReadClip(string path){
@@ -70,17 +89,55 @@ internal sealed class GestureOutput : IDisposable {
         }
         return null;
     }
-    void Reap(){
-        while(queued.Count>0){
-            var buffer=queued.Peek();
+    static void Release(WaveBuffer buffer){
+        buffer.Value.Free();Marshal.FreeHGlobal(buffer.Key);
+    }
+    static bool ReapBuffers(IntPtr handle,Queue<WaveBuffer> buffers){
+        while(buffers.Count>0){
             // The driver plays headers in submission order.
-            if(waveOutUnprepareHeader(device,buffer.Key,HeaderSize)!=0)break;
-            queued.Dequeue();buffer.Value.Free();Marshal.FreeHGlobal(buffer.Key);
+            uint result=waveOutUnprepareHeader(handle,buffers.Peek().Key,HeaderSize);
+            if(result!=0)return result==StillPlaying;
+            Release(buffers.Dequeue());
         }
+        return true;
+    }
+    void Reap(){
+        if(!ReapBuffers(device,queued))CloseDevice();
+    }
+    static bool TryClose(IntPtr handle,Queue<WaveBuffer> buffers,AutoResetEvent done){
+        if(handle!=IntPtr.Zero){
+            waveOutReset(handle);
+            ReapBuffers(handle,buffers);
+            uint result=waveOutClose(handle);
+            if(result!=0 && result!=InvalidHandle){
+                ErrorLog.Write("GestureOutput.CloseDevice","waveOutClose failed (MMRESULT "+result+")");
+                return false;
+            }
+            // A disconnected device can reject unprepare even after surrendering its buffers.
+            while(buffers.Count>0)Release(buffers.Dequeue());
+        }
+        done.Dispose();
+        return true;
+    }
+    static void Close(IntPtr handle,Queue<WaveBuffer> buffers,AutoResetEvent done){
+        if(TryClose(handle,buffers,done))return;
+        // Never free a driver-owned buffer or callback event. Retry on the next open.
+        lock(PendingCloses)PendingCloses.Add(()=>TryClose(handle,buffers,done));
+    }
+    internal void CloseDevice(){
+        if(device==IntPtr.Zero)return;
+        IntPtr old=device;
+        device=IntPtr.Zero;
+        var buffers=queued;
+        queued=new Queue<WaveBuffer>();
+        Close(old,buffers,completed);
     }
     internal void Reset(){
         Reap();
-        if(queued.Count>0){waveOutReset(device);Reap();}
+        if(queued.Count>0){
+            if(waveOutReset(device)!=0)CloseDevice();
+            else Reap();
+        }
     }
     static byte[] ScalePcm16(byte[] source,int percent){
         if(source==null || percent>=100)return source;
@@ -129,35 +186,50 @@ internal sealed class GestureOutput : IDisposable {
         }
         return null;
     }
-    static bool PlayCustomPcm(byte[] samples,Format format,Func<bool> cancelled){
-        using(var done=new AutoResetEvent(false)){
-            IntPtr tempDev=IntPtr.Zero;
-            if(waveOutOpen(out tempDev,UInt32.MaxValue,ref format,done.SafeWaitHandle.DangerousGetHandle(),IntPtr.Zero,0x50000)!=0 || tempDev==IntPtr.Zero)
-                return false;
-            var pin=GCHandle.Alloc(samples,GCHandleType.Pinned);
-            IntPtr buffer=Marshal.AllocHGlobal((int)HeaderSize);
-            bool prepared=false;
-            try{
-                var header=new Header{data=pin.AddrOfPinnedObject(),length=(uint)samples.Length};
-                Marshal.StructureToPtr(header,buffer,false);
-                if(waveOutPrepareHeader(tempDev,buffer,HeaderSize)!=0)return false;
-                prepared=true;
-                if(cancelled() || waveOutWrite(tempDev,buffer,HeaderSize)!=0)return false;
-                while(true){
-                    if(waveOutUnprepareHeader(tempDev,buffer,HeaderSize)==0){prepared=false;return true;}
-                    if(cancelled()){waveOutReset(tempDev);return false;}
-                    done.WaitOne(10);
-                }
-            }finally{
-                if(prepared){
-                    waveOutReset(tempDev);
-                    waveOutUnprepareHeader(tempDev,buffer,HeaderSize);
-                }
-                Marshal.FreeHGlobal(buffer);
-                pin.Free();
-                waveOutClose(tempDev);
-            }
+    static IntPtr QueueBuffer(IntPtr handle,Queue<WaveBuffer> buffers,byte[] bytes,int offset){
+        var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+        IntPtr buffer=IntPtr.Zero;
+        bool queued=false;
+        try{
+            buffer=Marshal.AllocHGlobal((int)HeaderSize);
+            var header=new Header{data=IntPtr.Add(pin.AddrOfPinnedObject(),offset),length=(uint)(bytes.Length-offset)};
+            Marshal.StructureToPtr(header,buffer,false);
+            CheckWaveResult("waveOutPrepareHeader",waveOutPrepareHeader(handle,buffer,HeaderSize));
+            // The queue owns the prepared header even if write fails and we have to reset.
+            buffers.Enqueue(new WaveBuffer(buffer,pin));
+            queued=true;
+            CheckWaveResult("waveOutWrite",waveOutWrite(handle,buffer,HeaderSize));
+            return buffer;
+        }finally{
+            if(!queued){Marshal.FreeHGlobal(buffer);pin.Free();}
         }
+    }
+    // Alerts and arbitrary-rate custom gestures use a fresh default device for each play.
+    internal static bool PlayPcmWaveOut(byte[] bytes,int offset,Format format,Func<bool> cancelled){
+        var buffers=new Queue<WaveBuffer>(1);
+        var done=new AutoResetEvent(false);
+        IntPtr handle=IntPtr.Zero;
+        try{
+            handle=Open(format,done);
+            if(cancelled!=null && cancelled())return false;
+            IntPtr buffer=QueueBuffer(handle,buffers,bytes,offset);
+            // CALLBACK_EVENT also signals device open. Only WHDR_DONE confirms playback.
+            long timeoutMs=(long)(bytes.Length-offset)*1000/format.bytesPerSecond+1500;
+            var clock=Stopwatch.StartNew();
+            while((Marshal.ReadInt32(buffer,FlagsOffset)&HeaderDone)==0){
+                if(cancelled!=null && cancelled())return false;
+                long remaining=timeoutMs-clock.ElapsedMilliseconds;
+                if(remaining<=0)throw new TimeoutException("waveOut playback timed out after "+timeoutMs+" ms");
+                done.WaitOne((int)Math.Min(remaining,cancelled==null?Int32.MaxValue:10));
+            }
+            return true;
+        }finally{Close(handle,buffers,done);}
+    }
+    static bool PlayCustomPcm(byte[] samples,Format format,Func<bool> cancelled){
+        try{return PlayPcmWaveOut(samples,0,format,cancelled);}
+        catch(InvalidOperationException ex){ErrorLog.Write("GestureOutput.PlayCustomPcm",ex);}
+        catch(TimeoutException ex){ErrorLog.Write("GestureOutput.PlayCustomPcm",ex);}
+        return false;
     }
     internal bool Play(string path,Func<bool> cancelled){
         int vol=VolumePercent;
@@ -167,17 +239,17 @@ internal sealed class GestureOutput : IDisposable {
         Reap();
         if(bytes!=null){
             bytes=ScalePcm16(bytes,vol);
-            Prepare();
-            if(device!=IntPtr.Zero){
-                var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
-                IntPtr buffer=Marshal.AllocHGlobal((int)HeaderSize);
-                var header=new Header{data=pin.AddrOfPinnedObject(),length=(uint)bytes.Length};
-                Marshal.StructureToPtr(header,buffer,false);
-                if(waveOutPrepareHeader(device,buffer,HeaderSize)==0){
-                    if(waveOutWrite(device,buffer,HeaderSize)==0){queued.Enqueue(new KeyValuePair<IntPtr,GCHandle>(buffer,pin));return true;}
-                    waveOutUnprepareHeader(device,buffer,HeaderSize);
+            // Only retry a cached handle. A failed fresh open/write takes the fallback path.
+            int attempts=device==IntPtr.Zero?1:2;
+            for(int i=0;i<attempts && !cancelled();i++){
+                try{
+                    Prepare();
+                    QueueBuffer(device,queued,bytes,0);
+                    return true;
+                }catch(InvalidOperationException ex){
+                    CloseDevice();
+                    ErrorLog.Write("GestureOutput.Play",ex);
                 }
-                Marshal.FreeHGlobal(buffer);pin.Free();
             }
         }
         while(queued.Count>0 && !cancelled()){completed.WaitOne(10);Reap();}
@@ -206,15 +278,8 @@ internal sealed class GestureOutput : IDisposable {
         }finally{Mci("close "+alias,null,0,IntPtr.Zero);}
     }
     public void Dispose(){
-        bool canDisposeEvent=true;
-        if(device!=IntPtr.Zero){
-            waveOutReset(device);Reap();
-            uint closeResult=waveOutClose(device);
-            if(closeResult==0)device=IntPtr.Zero;
-            else canDisposeEvent=false; // Driver may still hold the callback event handle.
-        }
+        CloseDevice();
         clips.Clear();
         clipOrder.Clear();
-        if(canDisposeEvent)completed.Dispose();
     }
 }

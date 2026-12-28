@@ -7,18 +7,23 @@ internal sealed class GestureAudio : IDisposable {
     readonly GestureOutput output;
     readonly Queue<Tuple<string,string>> clips=new Queue<Tuple<string,string>>();
     readonly Func<string,Func<bool>,bool> play;
-    readonly Action reset;
+    readonly Action reset,closeDevice;
     volatile int gesture;
-    bool running,closed,resetPending;
-    internal GestureAudio(){output=new GestureOutput();play=output.Play;reset=output.Reset;}
-    internal GestureAudio(Func<string,Func<bool>,bool> play,Action reset){this.play=play;this.reset=reset;}
+    bool running,closed,resetPending,closePending;
+    internal GestureAudio(){output=new GestureOutput();play=output.Play;reset=output.Reset;closeDevice=output.CloseDevice;}
+    internal GestureAudio(Func<string,Func<bool>,bool> play,Action reset,Action closeDevice=null){
+        this.play=play;this.reset=reset;this.closeDevice=closeDevice??reset;
+    }
     internal void SetVolume(int percent){if(output!=null)output.VolumePercent=Math.Max(0,Math.Min(100,percent));}
-    internal void BeginGesture(){
+    internal void BeginGesture(){CancelGesture(false);}
+    internal void InvalidateDevice(){CancelGesture(true);}
+    void CancelGesture(bool close){
         lock(clips){
             if(closed)return;
             gesture++;
             clips.Clear();
             resetPending=true;
+            closePending|=close; // A new gesture must not undo a pending device change.
             StartWorker();
         }
     }
@@ -40,14 +45,17 @@ internal sealed class GestureAudio : IDisposable {
             while(true){
                 Tuple<string,string> clip=null;
                 int current;
+                bool close;
                 lock(clips){
                     current=gesture;
-                    if(resetPending){resetPending=false;}
+                    close=closePending;
+                    if(resetPending){resetPending=closePending=false;}
                     else if(clips.Count>0){clip=clips.Dequeue();}
-                    else{running=false;if(closed && output!=null)output.Dispose();return;}
+                    else return;
                 }
                 if(clip==null){
-                    try{reset();}catch(Exception ex){ErrorLog.Write("GestureAudio.Reset",ex);}
+                    try{if(close)closeDevice();else reset();}
+                    catch(Exception ex){ErrorLog.Write(close?"GestureAudio.CloseDevice":"GestureAudio.Reset",ex);}
                     continue;
                 }
                 Func<bool> cancelled=()=>current!=gesture;
@@ -59,12 +67,12 @@ internal sealed class GestureAudio : IDisposable {
             }
         }finally{
             lock(clips){
-                if(running){
-                    running=false;
-                    if(closed && output!=null)output.Dispose();
-                }
+                // Release ownership only once, including work that arrived as the loop exited.
+                running=false;
+                if(closed){if(output!=null)output.Dispose();}
+                else if(resetPending || clips.Count>0)StartWorker();
             }
         }
     }
-    public void Dispose(){lock(clips){if(closed)return;closed=true;gesture++;resetPending=false;clips.Clear();if(!running && output!=null)output.Dispose();}}
+    public void Dispose(){lock(clips){if(closed)return;closed=true;gesture++;resetPending=closePending=false;clips.Clear();if(!running && output!=null)output.Dispose();}}
 }

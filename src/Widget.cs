@@ -137,8 +137,9 @@ internal sealed class Widget : Decorator, IDisposable {
     TimeSpan CurrentUsageNoticeTimeout { get { return TimeSpan.FromSeconds(Math.Max(4,Math.Min(20,alerts.UsageBubbleSeconds))); } }
     readonly DispatcherTimer bubbleIdle=new DispatcherTimer { Interval=IdleTimeout };
     readonly DispatcherTimer turnCompleteDebounce=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(2500) };
-    Func<bool> hasActiveTurn=TurnUsage.HasActiveTurn;
-    bool turnCompletePending,checkingDebounceTurn;
+    readonly string turnFolder;
+    Func<bool> hasActiveTurn;
+    bool turnCompletePending,checkingDebounceTurn,alertedWhileWorking;
     int turnCompleteToken;
     readonly Stopwatch lifetime=Stopwatch.StartNew();
     TimeSpan idleDeadline,interruptedDeadline,currentBubbleTimeout=IdleTimeout,lastTurnChimeAt=TimeSpan.MinValue;
@@ -283,8 +284,10 @@ internal sealed class Widget : Decorator, IDisposable {
     }
     public Widget():this(TurnUsage.BalanceChangedName,null,Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QuotaBuddy","appearance.txt"),new SoulSync()){}
-    internal Widget(string signalName,Func<IntPtr,Quota.Balance> readQuota,string appearancePath=null,SoulSync soulSync=null) {
+    internal Widget(string signalName,Func<IntPtr,Quota.Balance> readQuota,string appearancePath=null,SoulSync soulSync=null,string turnFolder=null) {
         this.appearancePath=appearancePath;
+        this.turnFolder=turnFolder??TurnUsage.Folder;
+        hasActiveTurn=()=>TurnUsage.HasActiveTurn(this.turnFolder,DateTime.UtcNow,-1);
         this.soulSync=soulSync??SoulSync.CreateNoOp();
         string dataDir=appearancePath==null?null:Path.GetDirectoryName(appearancePath);
         layoutPath=dataDir==null?null:Path.Combine(dataDir,"layout.txt");
@@ -493,10 +496,14 @@ internal sealed class Widget : Decorator, IDisposable {
     }
     void OnEnvironmentChanged(object sender,EventArgs e){reattachNeeded=true;}
     void OnPowerModeChanged(object sender,Microsoft.Win32.PowerModeChangedEventArgs e){
-        if(e.Mode==Microsoft.Win32.PowerModes.Resume)reattachNeeded=true;
+        if(e.Mode!=Microsoft.Win32.PowerModes.Resume)return;
+        reattachNeeded=true;
+        audio.InvalidateDevice();
     }
     void OnSessionSwitch(object sender,Microsoft.Win32.SessionSwitchEventArgs e){
-        if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionUnlock)reattachNeeded=true;
+        if(e.Reason!=Microsoft.Win32.SessionSwitchReason.SessionUnlock)return;
+        reattachNeeded=true;
+        audio.InvalidateDevice();
     }
     void CancelPressState(){
         media.SetPressed(false);
@@ -1103,14 +1110,16 @@ internal sealed class Widget : Decorator, IDisposable {
             DesktopAlert.PlayChime(fallbackKind);
         }
     }
+    bool CanAlertTurnComplete {
+        get { return leader && !closedForSession && !approvalPending && (alerts.TurnCompleteSound || alerts.TurnCompleteToast); }
+    }
     void PlayTurnCompleteChimeOnce(){
-        if(!leader || closedForSession)return;
-        if(!alerts.TurnCompleteSound && !alerts.TurnCompleteToast)return;
+        if(!CanAlertTurnComplete)return;
         var elapsed=lifetime.Elapsed;
         if(lastTurnChimeAt!=TimeSpan.MinValue && elapsed-lastTurnChimeAt<TimeSpan.FromSeconds(3))return;
         lastTurnChimeAt=elapsed;
         lastTurnAlertedUtc=DateTime.UtcNow;
-        bool foreground=host!=IntPtr.Zero && GetForegroundWindow()==host;
+        bool foreground=shown && host!=IntPtr.Zero && GetForegroundWindow()==host;
         bool hasCustomVoice=customSounds.Enabled && customSounds.TurnComplete!=null && File.Exists(customSounds.TurnComplete.Path);
         if(!foreground && alerts.TurnCompleteToast){
             DesktopAlert.ShowToastAsync("Hakimi Plugin · 任务已完成",
@@ -1124,32 +1133,42 @@ internal sealed class Widget : Decorator, IDisposable {
     bool ShouldAlertForNotice(DateTime noticeSettledUtc){
         return noticeSettledUtc==DateTime.MinValue || noticeSettledUtc>lastTurnAlertedUtc;
     }
+    void AlertForNotice(DateTime settledUtc){
+        if(!CanAlertTurnComplete || !ShouldAlertForNotice(settledUtc))return;
+        // A final Stop is authoritative for this conversation even if a peer is still working.
+        // Supersede both a queued idle timer and a disk probe already in flight.
+        CancelPendingTurnCompleteAlert();
+        alertedWhileWorking=agentWorking;
+        PlayTurnCompleteChimeOnce();
+        // A notice coalesced by the 3s cooldown must not replay on the next background scan.
+        if(settledUtc>lastTurnAlertedUtc)lastTurnAlertedUtc=settledUtc;
+    }
     void CancelPendingTurnCompleteAlert(){
         turnCompleteToken++;
         turnCompletePending=false;
         turnCompleteDebounce.Stop();
     }
     void ScheduleTurnCompleteAlert(){
-        if(!leader || closedForSession || agentWorking || approvalPending)return;
-        if(!alerts.TurnCompleteSound && !alerts.TurnCompleteToast)return;
+        if(agentWorking || !CanAlertTurnComplete)return;
         turnCompleteToken++;
         turnCompletePending=true;
         turnCompleteDebounce.Stop();
         turnCompleteDebounce.Start();
     }
     async void OnTurnCompleteDebounceTick(){
+        if(checkingDebounceTurn)return;
         turnCompleteDebounce.Stop();
-        if(!turnCompletePending || checkingDebounceTurn)return;
+        if(!turnCompletePending)return;
         int token=turnCompleteToken;
         turnCompletePending=false;
-        if(!leader || closedForSession || agentWorking || approvalPending)return;
+        if(agentWorking || !CanAlertTurnComplete)return;
         checkingDebounceTurn=true;
         bool activeNow=false;
         try{
             var probe=hasActiveTurn;
             activeNow=await Task.Run(()=>{try{return probe!=null && probe();}catch(Exception){return false;}});
         }finally{checkingDebounceTurn=false;}
-        if(closedForSession || !leader || approvalPending || token!=turnCompleteToken)return;
+        if(!CanAlertTurnComplete || token!=turnCompleteToken)return;
         if(activeNow){
             SetAgentWorking(true);
             return;
@@ -1162,11 +1181,15 @@ internal sealed class Widget : Decorator, IDisposable {
         if(active==agentWorking){UpdateBreathingVisual();return;}
         bool finished=agentWorking && !active;
         agentWorking=active;
-        if(active)nextUiaCheck=DateTime.MinValue;
+        if(active){
+            alertedWhileWorking=false;
+            nextUiaCheck=DateTime.MinValue;
+        }
         spriteAnimOriginElapsed=lifetime.Elapsed;
         UpdateBreathingVisual();
         if(finished){
-            ScheduleTurnCompleteAlert();
+            // A late idle transition (including expiry of a stale peer) is only a fallback.
+            if(!alertedWhileWorking)ScheduleTurnCompleteAlert();
             if(shown && !pressed && !dragging && alerts.WorkingPulse && !media.IsPatrolSkin)ReboundPortrait();
         }
     }
@@ -1774,8 +1797,8 @@ internal sealed class Widget : Decorator, IDisposable {
         bool inForeground=shown && !pressed && !dragging && !approvalPending && host!=IntPtr.Zero && GetForegroundWindow()==host;
         if(weeklyResets.Count>0){
             DesktopAlert.ShowToastAsync(RefillMonitor.FormatWeeklyResetToastTitle(weeklyResets),
-                RefillMonitor.FormatWeeklyResetToastBody(weeklyResets),logoPath,false,"weekly_reset",ActivateHost,
-                ()=>DesktopAlert.PlayChime(ChimeKind.WeeklyReset));
+                RefillMonitor.FormatWeeklyResetToastBody(weeklyResets),logoPath,silent:true,tag:"weekly_reset",
+                onActivated:ActivateHost,onFallback:null);
             DesktopAlert.PlayChime(ChimeKind.WeeklyReset);
             if(inForeground){
                 if(!balanceBubble)ShowBubbleNotice(RefillMonitor.FormatWeeklyResetBubbleText(weeklyResets),BalanceCard.BuildWeeklyReset(weeklyResets),TimeSpan.FromSeconds(10));
@@ -1830,14 +1853,22 @@ internal sealed class Widget : Decorator, IDisposable {
             else if(dueWeekly)refillMonitor.MarkWeeklyProbeFailed(now,DateTimeOffset.UtcNow);
         }finally{checkingRefill=false;}
     }
-    async void CheckActiveTurn(){
+    async void CheckActiveTurn(bool checkNotices){
         if(checkingActive || closedForSession)return;
         checkingActive=true;
         try{
-            int turns=await Task.Run(()=>{try{return TurnUsage.CountActiveTurns();}catch(Exception){return 0;}});
+            var alertedBeforeScan=lastTurnAlertedUtc;
+            var noticeUtc=DateTime.MinValue;
+            int turns=await Task.Run(()=>{
+                if(checkNotices)noticeUtc=TurnUsage.LatestNoticeUtc(turnFolder);
+                try{return TurnUsage.CountActiveTurns(turnFolder,DateTime.UtcNow,-1);}catch(Exception){return 0;}
+            });
             if(!closedForSession){
                 activeTurnCount=turns;
                 SetAgentWorking(turns>0);
+                // CheckActivity may have consumed the notice while the scan still saw an open turn.
+                if(turns>0 && lastTurnAlertedUtc!=alertedBeforeScan)alertedWhileWorking=true;
+                if(noticeUtc!=DateTime.MinValue)AlertForNotice(noticeUtc);
                 UpdateBadgeContent();
             }
         }finally{checkingActive=false;}
@@ -1933,30 +1964,17 @@ internal sealed class Widget : Decorator, IDisposable {
         var now=DateTime.UtcNow;
         if(now<nextCheck || !shown || pressed || sizeMenu.IsOpen)return;
         nextCheck=now.AddSeconds(1.5);
-        if(!approvalPending){
-            if(!usageBubble){
-                var remaining=interruptedDeadline-lifetime.Elapsed;
-                if(remaining<=TimeSpan.Zero)interruptedUsage=null;
-                bool resuming=interruptedUsage!=null;
-                DateTime noticeUtc=DateTime.MinValue;
-                string notice=interruptedUsage??TurnUsage.NextNotice(out noticeUtc);
-                if(notice!=null){
-                    interruptedUsage=null;
-                    if(!resuming && !agentWorking && ShouldAlertForNotice(noticeUtc))ScheduleTurnCompleteAlert();
-                    ShowBubbleNotice(notice,BalanceCard.ForNotice(notice),resuming?remaining:CurrentUsageNoticeTimeout,!resuming);
-                    usageBubble=true;
-                }
-            }else if(!bubble.IsMouseOver){
-                // If a newer turn just settled while an older subagent/turn notice is still up, replace it immediately
-                // so the user sees the freshly finished conversation's spend right as the completion chime rings.
-                DateTime newerUtc;
-                string newer=TurnUsage.NextNotice(out newerUtc);
-                if(newer!=null){
-                    interruptedUsage=null;
-                    if(!agentWorking && ShouldAlertForNotice(newerUtc))ScheduleTurnCompleteAlert();
-                    ShowBubbleNotice(newer,BalanceCard.ForNotice(newer),CurrentUsageNoticeTimeout,true);
-                    usageBubble=true;
-                }
+        if(!approvalPending && (!usageBubble || !bubble.IsMouseOver)){
+            var remaining=interruptedDeadline-lifetime.Elapsed;
+            if(remaining<=TimeSpan.Zero)interruptedUsage=null;
+            bool resuming=!usageBubble && interruptedUsage!=null;
+            DateTime noticeUtc=DateTime.MinValue;
+            string notice=resuming?interruptedUsage:TurnUsage.NextNotice(turnFolder,out noticeUtc);
+            if(notice!=null){
+                interruptedUsage=null;
+                if(!resuming)AlertForNotice(noticeUtc);
+                ShowBubbleNotice(notice,BalanceCard.ForNotice(notice),resuming?remaining:CurrentUsageNoticeTimeout,!resuming);
+                usageBubble=true;
             }
         }
         if(checkingApproval || now<nextUiaCheck)return;
@@ -2504,14 +2522,7 @@ internal sealed class Widget : Decorator, IDisposable {
     }
     internal void FollowWindow(IntPtr front){
         if(closedForSession)return;
-        if(leader){
-            CheckRefillProbe();
-            var nowUtc=DateTime.UtcNow;
-            if(nowUtc>=nextActiveCheck){
-                nextActiveCheck=nowUtc.AddSeconds(agentWorking?1.5:3.0);
-                CheckActiveTurn();
-            }
-        }
+        if(leader)CheckRefillProbe();
         if(sizeMenu.IsOpen){
             var popup=PresentationSource.FromVisual(sizeMenu) as HwndSource;
             var subPopup=appearanceMenu.IsSubmenuOpen?PresentationSource.FromVisual((MenuItem)appearanceMenu.Items[0]) as HwndSource:null;
@@ -2520,6 +2531,16 @@ internal sealed class Widget : Decorator, IDisposable {
         }
         int pid;bool hostMenuActive;
         var target=SelectHost(front,out pid,out hostMenuActive);
+        if(leader){
+            // Hidden hosts don't run UpdateVisibleBalance, but Stop must still wake the probe.
+            if(!shown || target==IntPtr.Zero)InvalidateSettledBalance();
+            var nowUtc=DateTime.UtcNow;
+            if(!checkingActive && nowUtc>=nextActiveCheck){
+                nextActiveCheck=nowUtc.AddSeconds(agentWorking?1.5:3.0);
+                bool background=!shown || target==IntPtr.Zero || target!=front;
+                CheckActiveTurn(background && CanAlertTurnComplete);
+            }
+        }
         if(front!=target || target==IntPtr.Zero || hostMenuActive){
             if(sizeMenu.IsOpen)sizeMenu.IsOpen=false;
             if(button.IsMouseCaptured)button.ReleaseMouseCapture();
