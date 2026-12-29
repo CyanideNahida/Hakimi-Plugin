@@ -37,6 +37,9 @@ internal static class SidePaneAudit {
         Check(!SidePaneDetector.IsSidePaneCandidate(new Rect(380,0,620,179),small,null),"absolute minimum pane height");
         Check(SidePaneDetector.IsSidePaneCandidate(new Rect(320,0,680,400),small,narrowInput),"input permits a wider sidecar");
         Check(!SidePaneDetector.IsSidePaneCandidate(new Rect(179,0,821,400),small,new Rect(0,0,170,80)),"reserve 180 DIPs");
+        Check(HostSidePaneTracker.ShouldIgnoreElement(4242,4242,IntPtr.Zero,IntPtr.Zero),"ignore own QuotaBuddy process elements");
+        Check(HostSidePaneTracker.ShouldIgnoreElement(1000,4242,new IntPtr(0xBEEF),new IntPtr(0xBEEF)),"ignore own child HWND");
+        Check(!HostSidePaneTracker.ShouldIgnoreElement(1000,4242,new IntPtr(0xCAFE),new IntPtr(0xBEEF)),"allow foreign host pane elements");
     }
     static void TestDock(){
         var client=new Size(1280,720);

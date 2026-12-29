@@ -160,6 +160,10 @@ internal static class CompanionAudit {
                 widget.TestRightInsetOverride=0;
                 place(false);
                 Check((Point)field("mascotAt")==before && File.ReadAllText(layoutPath)==original,"Closing the pane restores the exact original position");
+                // Live probe against host must never mistake the widget's own WS_CHILD surface for a right side pane.
+                var selfSurface=(HwndSource)PresentationSource.FromVisual(widget);
+                var selfProbe=HostSidePaneTracker.Probe(host.Handle,new Size(1280,720),selfSurface.Handle);
+                Check(SidePaneDetector.ComputeRightInset(new Size(1280,720),selfProbe,null)==0,"Live side-pane probe ignores widget's own child HWND");
 
                 alerts.MiniPeek=true;
                 dock.Restore("Bottom",.625);

@@ -2414,7 +2414,8 @@ internal sealed class Widget : Decorator, IDisposable {
     double CurrentRightInset(Size client){
         if(TestRightInsetOverride.HasValue)return Math.Max(0,TestRightInsetOverride.Value);
         if(!alerts.AvoidSidePane || host==IntPtr.Zero)return 0;
-        return sidePaneTracker.GetRightInset(host,client);
+        var selfHwnd=surface==null || surface.IsDisposed?IntPtr.Zero:surface.Handle;
+        return sidePaneTracker.GetRightInset(host,client,null,0,selfHwnd);
     }
     bool Pointer(out Point pos,out Rect travel) {
         POINT cursor;Size client;Matrix scale;pos=new Point();travel=Rect.Empty;

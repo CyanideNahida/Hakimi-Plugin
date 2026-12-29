@@ -49,15 +49,21 @@ internal sealed class HostSidePaneTracker {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out RECT rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd,ref POINT point);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
 
+    static readonly int CurrentPid=Process.GetCurrentProcess().Id;
     readonly Stopwatch cooldown=new Stopwatch();
     IntPtr lastHost;
     Size lastClient;
     Task<List<Rect>> pending;
     List<Rect> candidates;
 
+    internal static bool ShouldIgnoreElement(int processId,int selfPid,IntPtr nativeHandle,IntPtr selfHwnd) {
+        return processId==selfPid || (selfHwnd!=IntPtr.Zero && nativeHandle==selfHwnd);
+    }
+
     // Called by the dispatcher. Only the worker touches UIA, and at most one probe is in flight.
-    internal double GetRightInset(IntPtr host,Size clientDip,Rect? inputBoxDip=null,double manualSafeMarginDip=0) {
+    internal double GetRightInset(IntPtr host,Size clientDip,Rect? inputBoxDip=null,double manualSafeMarginDip=0,IntPtr selfHwnd=default(IntPtr)) {
         bool changed=host!=lastHost || Math.Abs(clientDip.Width-lastClient.Width)>1 ||
                                       Math.Abs(clientDip.Height-lastClient.Height)>1;
         if(changed)candidates=null;
@@ -70,7 +76,7 @@ internal sealed class HostSidePaneTracker {
             lastHost=host;
             lastClient=clientDip;
             cooldown.Restart();
-            pending=Task.Run(()=>Probe(host,clientDip));
+            pending=Task.Run(()=>Probe(host,clientDip,selfHwnd));
         }
         return SidePaneDetector.ComputeRightInset(clientDip,candidates,inputBoxDip,manualSafeMarginDip);
     }
@@ -82,7 +88,7 @@ internal sealed class HostSidePaneTracker {
         screenPx.Scale(clientDip.Width/clientPx.Width,clientDip.Height/clientPx.Height);
         return screenPx;
     }
-    static List<Rect> Probe(IntPtr host,Size clientDip) {
+    internal static List<Rect> Probe(IntPtr host,Size clientDip,IntPtr selfHwnd=default(IntPtr)) {
         var result=new List<Rect>();
         RECT client;
         var origin=new POINT();
@@ -91,6 +97,9 @@ internal sealed class HostSidePaneTracker {
         var clientPx=new Rect(origin.X,origin.Y,client.Right,client.Bottom);
         var name=new StringBuilder(64);
         EnumChildWindows(host,(child,data)=>{
+            int childPid;
+            GetWindowThreadProcessId(child,out childPid);
+            if(ShouldIgnoreElement(childPid,CurrentPid,child,selfHwnd))return true;
             if(!IsWindowVisible(child) || GetClassName(child,name,name.Capacity)==0)return true;
             string kind=name.ToString();
             if(kind!="WebContentsView" && kind!="Chrome_RenderWidgetHostHWND")return true;
@@ -100,10 +109,10 @@ internal sealed class HostSidePaneTracker {
             return true;
         },IntPtr.Zero);
         // A disappearing provider must not discard native candidates.
-        try{ReadAutomation(host,clientPx,clientDip,result);}catch(Exception){}
+        try{ReadAutomation(host,clientPx,clientDip,selfHwnd,result);}catch(Exception){}
         return result;
     }
-    static void ReadAutomation(IntPtr host,Rect clientPx,Size clientDip,List<Rect> result) {
+    static void ReadAutomation(IntPtr host,Rect clientPx,Size clientDip,IntPtr selfHwnd,List<Rect> result) {
         var root=AutomationElement.FromHandle(host);
         if(root==null)return;
         var containers=new OrCondition(
@@ -114,6 +123,8 @@ internal sealed class HostSidePaneTracker {
         cache.Add(AutomationElement.BoundingRectangleProperty);
         cache.Add(AutomationElement.ControlTypeProperty);
         cache.Add(AutomationElement.IsOffscreenProperty);
+        cache.Add(AutomationElement.ProcessIdProperty);
+        cache.Add(AutomationElement.NativeWindowHandleProperty);
         // Walk layout wrappers breadth first. Groups are traversal nodes only.
         var parents=new Queue<AutomationElement>();
         parents.Enqueue(root);
@@ -121,20 +132,34 @@ internal sealed class HostSidePaneTracker {
         using(cache.Activate()){
             for(int depth=0;depth<4 && parents.Count>0;depth++){
                 for(int count=parents.Count;count>0;count--){
-                    if(queries--==0)return;
+                    if(queries--==0)break;
                     var parent=parents.Dequeue();
                     try{
                         foreach(AutomationElement child in parent.FindAll(TreeScope.Children,containers)){
-                            if(nodes--==0)return;
+                            if(nodes--==0)break;
                             var props=child.Cached;
-                            if(props.IsOffscreen)continue;
+                            if(props.IsOffscreen || ShouldIgnoreElement(props.ProcessId,CurrentPid,new IntPtr(props.NativeWindowHandle),selfHwnd))
+                                continue;
                             if(props.ControlType==ControlType.Pane || props.ControlType==ControlType.Document)
                                 result.Add(ToClientDip(props.BoundingRectangle,clientPx,clientDip));
                             parents.Enqueue(child);
                         }
                     }catch(Exception){} // Continue with other branches if this element vanished.
                 }
+                if(queries<=0 || nodes<=0)break;
             }
+            // Embedded Electron sidebars (webview/iframe panes) appear as Document descendants beyond depth 4.
+            try{
+                var docCond=new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document);
+                int docs=16;
+                foreach(AutomationElement doc in root.FindAll(TreeScope.Descendants,docCond)){
+                    if(docs--==0)break;
+                    var props=doc.Cached;
+                    if(props.IsOffscreen || ShouldIgnoreElement(props.ProcessId,CurrentPid,new IntPtr(props.NativeWindowHandle),selfHwnd))
+                        continue;
+                    result.Add(ToClientDip(props.BoundingRectangle,clientPx,clientDip));
+                }
+            }catch(Exception){}
         }
     }
 }
