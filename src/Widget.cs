@@ -268,8 +268,31 @@ internal sealed class Widget : Decorator, IDisposable {
         var size=miniQuotaPill.DesiredSize;
         double x=placedMascotLocalX+(button.Width-size.Width)/2;
         double y=placedMascotLocalY+offset-size.Height-3;
-        Canvas.SetLeft(miniQuotaPill,Math.Max(0,Math.Min(x,placedBoundsWidth-size.Width)));
-        Canvas.SetTop(miniQuotaPill,Math.Max(0,Math.Min(y,placedBoundsHeight-size.Height)));
+        Canvas.SetLeft(miniQuotaPill,Math.Max(0,Math.Min(x,Math.Max(0,placedBoundsWidth-size.Width))));
+        Canvas.SetTop(miniQuotaPill,Math.Max(0,Math.Min(y,Math.Max(0,placedBoundsHeight-size.Height))));
+    }
+    void PositionMascotOverlays(double zoom,double peekOffset){
+        if(zoom<=0 || placedBoundsWidth<=0 || placedBoundsHeight<=0)return;
+        double badgeZoom=Math.Max(0.75,Math.Min(1.25,zoom));
+        workingBadgeScale.ScaleX=badgeZoom;workingBadgeScale.ScaleY=badgeZoom;
+        if(peekCollapsed && peekOffset>0.5){
+            workingBadge.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+            double bw=workingBadge.DesiredSize.Width*badgeZoom;
+            double bh=workingBadge.DesiredSize.Height*badgeZoom;
+            double anchorY=miniQuotaPill.Visibility==Visibility.Visible?Canvas.GetTop(miniQuotaPill):(placedMascotLocalY+peekOffset);
+            if(double.IsNaN(anchorY))anchorY=placedMascotLocalY+peekOffset;
+            double bx=placedMascotLocalX+(placedMascotWidth-bw)/2;
+            double by=anchorY-bh-4;
+            Canvas.SetLeft(workingBadge,Math.Max(0,Math.Min(bx,Math.Max(0,placedBoundsWidth-bw))));
+            Canvas.SetTop(workingBadge,Math.Max(0,Math.Min(by,Math.Max(0,placedBoundsHeight-bh))));
+            PositionZzzOverlay(placedMascotLocalX,placedMascotLocalY+peekOffset,placedMascotWidth,placedBoundsWidth,zoom);
+            return;
+        }
+        double badgeX=dock.IsLeft?(placedMascotLocalX+placedMascotWidth-30*zoom):(placedMascotLocalX+6*zoom);
+        bool topCrawler=media.IsPatrolSkin && !dragging && dock.EdgeName=="Top";
+        double badgeY=topCrawler?(placedMascotLocalY+Math.Max(6*zoom,placedMascotHeight-24*zoom)):(placedMascotLocalY+6*zoom);
+        Canvas.SetLeft(workingBadge,Math.Max(0,badgeX));Canvas.SetTop(workingBadge,Math.Max(0,badgeY));
+        PositionZzzOverlay(placedMascotLocalX,placedMascotLocalY,placedMascotWidth,placedBoundsWidth,zoom);
     }
     internal void RefreshMiniPeek(bool animate=true){
         if(!shown || closedForSession){
@@ -285,6 +308,7 @@ internal sealed class Widget : Decorator, IDisposable {
             button.ClipToBounds=true;
             UpdateMiniQuotaPill(targetY);
         }else miniQuotaPill.Visibility=Visibility.Collapsed;
+        PositionMascotOverlays(placedZoom,targetY);
 
         // Placement and quota updates can arrive during a slide. Keep its original end time.
         if(animate && (double)portraitPeek.GetAnimationBaseValue(TranslateTransform.YProperty)==targetY)return;
@@ -336,6 +360,7 @@ internal sealed class Widget : Decorator, IDisposable {
             workingBadge.Background=ColorOf("#FFF8E8");
             workingBadge.BorderBrush=ColorOf("#E59400");
             workingBadge.Visibility=shown?Visibility.Visible:Visibility.Collapsed;
+            if(peekCollapsed)PositionMascotOverlays(placedZoom,MiniPeekHelper.ComputePeekOffsetY(true,button.Height));
             return;
         }
         if(activeTurnCount>1){
@@ -347,6 +372,7 @@ internal sealed class Widget : Decorator, IDisposable {
             workingBadge.Background=ColorOf("#F2FFFFFF");
             workingBadge.BorderBrush=ColorOf("#7AB3FF");
             workingBadge.Visibility=shown?Visibility.Visible:Visibility.Collapsed;
+            if(peekCollapsed)PositionMascotOverlays(placedZoom,MiniPeekHelper.ComputePeekOffsetY(true,button.Height));
             return;
         }
         workingBadgeDots.Visibility=Visibility.Visible;
@@ -354,6 +380,7 @@ internal sealed class Widget : Decorator, IDisposable {
         workingBadge.Background=ColorOf("#F2FFFFFF");
         workingBadge.BorderBrush=ColorOf("#7AB3FF");
         if(breathMode!=2)workingBadge.Visibility=Visibility.Collapsed;
+        if(peekCollapsed)PositionMascotOverlays(placedZoom,MiniPeekHelper.ComputePeekOffsetY(true,button.Height));
     }
     async void OpenSessionBoard(){
         if(closedForSession || !shown)return;
@@ -2775,13 +2802,7 @@ internal sealed class Widget : Decorator, IDisposable {
         placedBoundsWidth=bounds.Width;placedBoundsHeight=bounds.Height;
         placedMascotLocalX=mascotAt.X-bounds.X;placedMascotLocalY=mascotAt.Y-bounds.Y;
         placedMascotWidth=mascot.Width;placedMascotHeight=mascot.Height;
-        double badgeX=dock.IsLeft?(mascotAt.X-bounds.X+mascot.Width-30*zoom):(mascotAt.X-bounds.X+6*zoom);
-        bool topCrawler=media.IsPatrolSkin && !dragging && dock.EdgeName=="Top";
-        double badgeY=topCrawler?(mascotAt.Y-bounds.Y+Math.Max(6*zoom,mascot.Height-24*zoom)):(mascotAt.Y-bounds.Y+6*zoom);
-        double badgeZoom=Math.Max(0.75,Math.Min(1.25,zoom));
-        workingBadgeScale.ScaleX=badgeZoom;workingBadgeScale.ScaleY=badgeZoom;
-        Canvas.SetLeft(workingBadge,Math.Max(0,badgeX));Canvas.SetTop(workingBadge,Math.Max(0,badgeY));
-        PositionZzzOverlay(mascotAt.X-bounds.X,mascotAt.Y-bounds.Y,mascot.Width,bounds.Width,zoom);
+        PositionMascotOverlays(zoom,peekCollapsed?MiniPeekHelper.ComputePeekOffsetY(true,button.Height):0.0);
         int x=(int)Math.Round(bounds.X*scale.M11),y=(int)Math.Round(bounds.Y*scale.M22);
         int w=(int)Math.Ceiling(bounds.Width*scale.M11),h=(int)Math.Ceiling(bounds.Height*scale.M22);
         if(!shown || force || x!=lastX || y!=lastY || w!=lastWidth || h!=lastHeight){

@@ -175,6 +175,14 @@ internal static class CompanionAudit {
                 Check(field("readAccountInfo")==null,"An injected quota reader disables live account lookups");
                 widget.HandleQuotaGroups(groups);
                 Check(pill.Visibility==Visibility.Visible,"Observed quota reveals the Mini Peek pill");
+                var workingBadge=(Border)field("workingBadge");
+                type.GetField("activeTurnCount",Private).SetValue(widget,2);
+                type.GetMethod("UpdateBadgeContent",Private).Invoke(widget,null);
+                double badgeBottom=Canvas.GetTop(workingBadge)+workingBadge.DesiredSize.Height*((ScaleTransform)field("workingBadgeScale")).ScaleY;
+                Check(workingBadge.Visibility==Visibility.Visible && Math.Abs(Canvas.GetTop(pill)-badgeBottom-4)<=1.5,
+                    "Mini Peek stacks workingBadge cleanly 4 DIPs above miniQuotaPill instead of floating in mid-air");
+                type.GetField("activeTurnCount",Private).SetValue(widget,0);
+                type.GetMethod("UpdateBadgeContent",Private).Invoke(widget,null);
                 var pillCenter=new Point(Canvas.GetLeft(pill)+pill.DesiredSize.Width/2,Canvas.GetTop(pill)+pill.DesiredSize.Height/2);
                 Check(!widget.ShouldHitTestTransparent(pillCenter) && widget.ShouldHitTestTransparent(new Point(Canvas.GetLeft(button)+65,Canvas.GetTop(button)+25)),
                     "The quota pill captures clicks while the empty space above the ears passes through");
