@@ -123,7 +123,7 @@
               <Border Style="{StaticResource PanelFrame}">
                 <StackPanel>
                   <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
-                  <TextBlock Text="Hakimi Plugin v1.2.1" FontSize="9.5" HorizontalAlignment="Center"
+                  <TextBlock Text="Hakimi Plugin v1.3.0" FontSize="9.5" HorizontalAlignment="Center"
                              Foreground="{DynamicResource MenuMuted}" Opacity="0.72" Margin="0,3,0,1" IsHitTestVisible="False"/>
                 </StackPanel>
               </Border>

@@ -2,6 +2,34 @@
 
 本文件记录 **Hakimi Plugin**（`hakimi-plugin`）在 GitHub 公开后的版本变更，时间均采用 24 小时制（UTC+8）。
 
+## [v1.3.0] - 2026-12-29 18:52
+
+### 新增
+- **右侧面板自动避让 + 边缘半身探头（Mini Peek）**：
+  - 新增 `src/SidePaneDetector.cs`（`SidePaneDetector`、`HostSidePaneTracker`、`MiniPeekHelper`）与 `EdgeDock.UsableClient` 重载：后台限频检测右侧停靠的侧边栏（Win32 子窗 + 浅层 UIA `Pane`/`Document`），动态收缩有效停靠与气泡区域，**绝不覆盖或污染 `layout.txt` 中的原记忆停靠锚点**；关闭侧栏立即精准回位。
+  - 新增可选 **边缘半身探头模式**（右键菜单与「挂件设置」均支持开关，默认关闭）：贴底待机时平滑下移隐藏 58% 身躯，仅露猫耳与带三色状态点的迷你额度胶囊，悬停或交互时丝滑滑出并自动恢复无裁切弹跳边界。
+- **像素级 Alpha 透明边缘点击穿透 + 本地双帧静态 PNG 皮肤免编译热加载**：
+  - 新增 `src/AlphaHitMask.cs`：将当前立绘（含 `.clip` 裁剪表与默认/按压联合帧）栅格化为精确像素遮罩（保留小精灵原生边界防插值糊洞），逆变换左右镜像与四壁巡逻旋转；`Widget.WndProcHook` 拦截 `WM_NCHITTEST` 对透明边缘返回 `HTTRANSPARENT`，确保不遮挡底层界面点击。
+  - 新增 `src/CustomSkins.cs`：从 `%LOCALAPPDATA%\QuotaBuddy\skins\` 免编译热加载 `<名称>.png`（+ 可选 `<名称>.pressed.png`）与子目录皮肤；严格校验非法名、Windows 保留设备名、重解析点/目录联接与体积/像素上限（`<=20 MiB`、`<=16384px`、`<=64 MP`，超 `1024px` 高质量等比缩放），按双帧联合 Alpha 包围盒裁切实现按压 0px 零漂移，并在右键「角色形象」子菜单自动生成 36×36 高清圆形头像与「自定义皮肤目录…」快捷入口。
+- **多账号纯本地脱敏配额快照看板（最多 4 号）**：
+  - 新增 `Quota.ParseAccountInfo` / `ReadAccountInfoForWindow`（按 `serverPid` 缓存 30 秒）与 `src/AccountSnapshots.cs`（`AccountSnapshotStore`）：仅落盘 16 位 SHA-256 账号哈希 ID 与脱敏邮箱（如 `cy***a@gmail.com`），绝不持久化明文邮箱；最多保留最近 4 个账号，提供本地实时倒计时与到点推算回满状态。
+  - 升级 `src/UsageWindow.cs`：顶部新增「多账号额度快照」卡片（0 条记录自动折叠、深浅主题自适应、30 秒自动刷新、支持一键 `×` 遗忘）。
+- **多模型胶囊页签气泡 + 中文标点禁则断行（CJK Kinsoku）**：
+  - 升级 `src/BalanceCard.cs`：多模型分组（`>=2`）时顶部渲染水平胶囊页签（低额 `<15%` 珊瑚红圆点、点击与滚轮切换、根据当前模型与记忆偏好选定初始页签），点击页签拦截冒泡不误翻语录；单分组严格保持原有两节点布局不变。
+  - 新增 `BalanceCard.SplitQuoteLines` 与 `FitQuoteFontSize`：支持行首/行尾中文标点禁则、UTF-16 代理对保护与椭圆气泡弦宽自适应字号拟合；短语录原样保留预设字号，长语录自动禁则换行并平滑缩放。
+- **打包与资源完整性审计闸门（ReleaseAudit）**：
+  - 新增 `tests/ReleaseAudit.cs` 并升级 `build.ps1`（路径括号安全）与 `package.ps1`：自动执行五端版本锁定校验、Git 追踪白名单校验、ZIP 二次开包全量校验（PNG/WAV 魔数头、`.clip` 几何解析、角色/差分/炫彩/爬行资产矩阵、个人用户目录路径零泄露扫描）。
+
+### 修复与优化
+- **区形态退出恢复原停靠锚点**：`Widget.cs` 独立记忆 `goodGirlEdge` / `goodGirlFraction`，区形态巡逻不再覆写 `layout.txt`，切回 `好女孩` 自动精准还原启用前的停靠边缘与比例。
+- **设置窗口可滚动适配**：`SettingsWindow.cs` 新增 3 项 `v1.3.0` 功能开关与「恢复默认」同步，并将设置卡片包入自适应 `ScrollViewer`，避免高 DPI 小屏裁剪底部按钮。
+- **测试修复**：`tests/Regression.cs` 的 `TestMcp` 显式指定 `StandardOutputEncoding = UTF8`，彻底消除中文 locale 环境下 MCP 工具清单解码乱码问题。
+
+### 测试
+- 新增 `tests/SidePaneAudit.cs`、`tests/AlphaSkinAudit.cs`、`tests/AccountSnapshotAudit.cs`、`tests/BalanceCardAudit.cs`、`tests/ReleaseAudit.cs` 与 `tests/CompanionAudit.cs` 中的 `TestV130Integration()`，全部挂入 `tests/run.ps1` 回归套件并通过 `/warn:4 /warnaserror+` 零警告编译校验。
+
+---
+
 ## [v1.2.1] - 2026-12-28 20:51
 
 ### 修复

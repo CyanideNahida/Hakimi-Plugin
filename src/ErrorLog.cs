@@ -22,7 +22,7 @@ internal static class ErrorLog {
     static readonly object Sync=new object();
     static readonly Dictionary<string,EntryThrottle> Throttles=new Dictionary<string,EntryThrottle>(StringComparer.Ordinal);
     static string activePath=DefaultPath;
-    static string appVersion="1.2.1";
+    static string appVersion="1.3.0";
     static bool headerWritten;
 
     sealed class EntryThrottle {

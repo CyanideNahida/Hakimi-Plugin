@@ -6,7 +6,10 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 internal static class CompanionAudit {
@@ -40,6 +43,202 @@ internal static class CompanionAudit {
         TestUsageCardVisualLayout();
         TestSettlementAlerts();
         TestWidgetIntegration();
+        TestV130Integration();
+    }
+
+    static void TestV130Settings(Widget widget,string path){
+        var defaults=AlertSettings.Load(path);
+        Check(defaults.AvoidSidePane && !defaults.MiniPeek && defaults.RecordAccountSnapshots,"v1.3 display and snapshot defaults");
+        typeof(Widget).GetMethod("OpenSettingsWindow",Private).Invoke(widget,null);
+        var window=(SettingsWindow)typeof(Widget).GetField("settingsWindow",Private).GetValue(widget);
+        try{
+            var scroll=((DockPanel)window.Content).Children.OfType<ScrollViewer>().Single();
+            Check(window.MaxHeight==Math.Max(540,SystemParameters.WorkArea.Height-40) &&
+                  scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto && scroll.HorizontalScrollBarVisibility==ScrollBarVisibility.Disabled,
+                  "Settings scroll inside the available workspace");
+            Func<string,CheckBox> toggle=name=>(CheckBox)typeof(SettingsWindow).GetField(name,Private).GetValue(window);
+            var avoid=toggle("chkAvoidSidePane");
+            var peek=toggle("chkMiniPeek");
+            var record=toggle("chkRecordSnapshots");
+            Check(avoid.IsChecked==true && peek.IsChecked==false && record.IsChecked==true,"SettingsWindow shows v1.3 defaults");
+            avoid.IsChecked=false;peek.IsChecked=true;record.IsChecked=false;
+            var saved=AlertSettings.Load(path);
+            Check(!saved.AvoidSidePane && saved.MiniPeek && !saved.RecordAccountSnapshots,"SettingsWindow saves all three toggles immediately");
+            typeof(SettingsWindow).GetMethod("ResetDefaults",Private).Invoke(window,null);
+            saved=AlertSettings.Load(path);
+            Check(avoid.IsChecked==true && peek.IsChecked==false && record.IsChecked==true &&
+                  saved.AvoidSidePane && !saved.MiniPeek && saved.RecordAccountSnapshots,"ResetDefaults restores controls and persisted settings");
+        }finally{window.Close();}
+    }
+
+    static void TestV130Skins(Widget widget,string dir,Image portrait){
+        var neon=portrait.Source;
+        var skins=Directory.CreateDirectory(Path.Combine(dir,"skins")).FullName;
+        foreach(var suffix in new[]{".png",".pressed.png"})
+            File.Copy(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\assets","helium"+suffix),Path.Combine(skins,"TestCat"+suffix));
+        widget.RebuildCustomSkinMenuItems();
+        var menu=(MenuItem)typeof(Widget).GetField("appearanceMenu",Private).GetValue(widget);
+        var folder=menu.Items.Cast<MenuItem>().Single(m=>Equals(m.Tag,"__open_skins__"));
+        var folderIcon=((Image)folder.Icon).Source as BitmapSource;
+        Check(!folder.IsCheckable && folderIcon!=null && folderIcon.IsFrozen && folderIcon.PixelWidth==36 && folderIcon.PixelHeight==36 &&
+              folderIcon.DpiX==192 && folderIcon.DpiY==192,"The folder action has a frozen, high-DPI menu icon");
+        Func<MenuItem> findSkin=()=>menu.Items.Cast<MenuItem>().Single(m=>Equals(m.Tag,"skin:TestCat"));
+        var skin=findSkin();
+        var icon=((Image)skin.Icon).Source as BitmapSource;
+        Check(icon!=null && icon.PixelWidth==36 && icon.PixelHeight==36,"Custom skin menu has a 36px preview");
+        skin.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        string path=Path.Combine(dir,"appearance.txt");
+        var idle=portrait.Source;
+        Check(skin.IsChecked && idle!=null && idle!=neon && File.ReadAllText(path).Trim()=="skin:TestCat",
+            "Selecting the custom menu item switches and persists its portrait");
+        var media=(MascotMedia)typeof(Widget).GetField("media",Private).GetValue(widget);
+        media.SetPressed(true);
+        Check(portrait.Source!=idle,"Custom pressed frame replaces idle portrait");
+        media.SetPressed(false);
+        typeof(Widget).GetMethod("ApplyAppearance",Private).Invoke(widget,new object[]{null});
+        Check(portrait.Source==neon,"Automatic appearance restores Neon before reload");
+        File.WriteAllText(path,"SKIN:testcat");
+        typeof(Widget).GetMethod("LoadAppearance",Private).Invoke(widget,null);
+        Check(findSkin().IsChecked && portrait.Source!=null && portrait.Source!=neon,
+            "Reload resolves a case-insensitive skin key and restores the portrait and checkmark");
+        File.Delete(Path.Combine(skins,"TestCat.png"));
+        widget.RebuildCustomSkinMenuItems();
+        Check(portrait.Source==neon && !menu.Items.Cast<MenuItem>().Any(m=>Equals(m.Tag,"skin:TestCat")),
+            "Removing the idle PNG drops the menu entry and restores the model portrait");
+    }
+
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
+
+    static bool NativeClickThrough(Widget widget,Point point){
+        var surface=(HwndSource)PresentationSource.FromVisual(widget);
+        var screen=widget.PointToScreen(point);
+        int xy=(((int)Math.Round(screen.Y))<<16) | ((int)Math.Round(screen.X)&0xffff);
+        return SendMessage(surface.Handle,0x0084,IntPtr.Zero,new IntPtr(xy))==new IntPtr(-1);
+    }
+
+    static void TestV130Integration(){
+        string dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"qb-v130-"+Guid.NewGuid().ToString("N"))).FullName;
+        try{
+            var now=DateTimeOffset.UtcNow;
+            var groups=MakeGroups(.72m,now.AddHours(3).ToString("o"),.81m,now.AddDays(3).ToString("o"));
+            groups.Add(new Quota.Group{Name="Claude and GPT models",Entries={
+                new Quota.Entry{Id="claude-weekly",Window="weekly",Fraction=.32m,Value="32%",GroupName="Claude and GPT models"}
+            }});
+            var p=new HwndSourceParameters("qb-v130-offscreen"){WindowStyle=unchecked((int)0x90000000)};
+            p.SetPosition(-8000,-8000);p.SetSize(1280,720);
+            using(var host=new HwndSource(p))
+            using(var widget=new Widget(null,w=>new Quota.Balance{Groups=groups},Path.Combine(dir,"appearance.txt"))){
+                var type=typeof(Widget);
+                Func<string,object> field=name=>type.GetField(name,Private).GetValue(widget);
+                ((DispatcherTimer)field("tick")).Stop();
+                TestV130Settings(widget,Path.Combine(dir,"alerts.txt"));
+                var alerts=(AlertSettings)field("alerts");
+                // SetWindowPos takes physical pixels. Keep the fixture at 1280 x 720 DIPs at non-100% DPI.
+                var scale=host.CompositionTarget.TransformToDevice;
+                Check(SetWindowPos(host.Handle,IntPtr.Zero,0,0,(int)Math.Round(1280*scale.M11),(int)Math.Round(720*scale.M22),0x16),
+                    "Resize off-screen fixture for display scale");
+                string layoutPath=Path.Combine(dir,"layout.txt");
+                const string original="zoom=100\nedge=Right\nfraction=0.625\n";
+                File.WriteAllText(layoutPath,original);
+                type.GetMethod("LoadLayout",Private).Invoke(widget,null);
+                widget.TestRightInsetOverride=0;
+                widget.Attach(host.Handle);
+                widget.SetSelectedModel("Gemini 4 Neon High");
+                var dock=(EdgeDock)field("dock");
+                var button=(Button)field("button");
+                Action<bool> place=force=>type.GetMethod("Place",Private).Invoke(widget,new object[]{force});
+                place(true);
+                var before=(Point)field("mascotAt");
+                widget.TestRightInsetOverride=460;
+                place(true);
+                var shifted=(Point)field("mascotAt");
+                Check(shifted.X+button.Width<=1280-460-7 && Math.Abs(before.X-shifted.X-460)<.01 && shifted.Y==before.Y,
+                    "Right dock moves left by exactly the pane width");
+                Check(dock.EdgeName=="Right" && dock.Fraction==.625 && (string)field("goodGirlEdge")=="Right" &&
+                      (double)field("goodGirlFraction")==.625 && File.ReadAllText(layoutPath)==original,"Pane leaves saved dock and layout untouched");
+                widget.TestRightInsetOverride=0;
+                place(false);
+                Check((Point)field("mascotAt")==before && File.ReadAllText(layoutPath)==original,"Closing the pane restores the exact original position");
+
+                alerts.MiniPeek=true;
+                dock.Restore("Bottom",.625);
+                place(true);
+                widget.RefreshMiniPeek(false);
+                var offset=(TranslateTransform)field("portraitPeek");
+                var pill=(Border)field("miniQuotaPill");
+                Check(offset.Y>0 && button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Mini Peek retracts before the first quota observation");
+                Check(field("readAccountInfo")==null,"An injected quota reader disables live account lookups");
+                widget.HandleQuotaGroups(groups);
+                Check(pill.Visibility==Visibility.Visible,"Observed quota reveals the Mini Peek pill");
+                var pillCenter=new Point(Canvas.GetLeft(pill)+pill.DesiredSize.Width/2,Canvas.GetTop(pill)+pill.DesiredSize.Height/2);
+                Check(!widget.ShouldHitTestTransparent(pillCenter) && widget.ShouldHitTestTransparent(new Point(Canvas.GetLeft(button)+65,Canvas.GetTop(button)+25)),
+                    "The quota pill captures clicks while the empty space above the ears passes through");
+                pill.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=Mouse.MouseEnterEvent});
+                widget.RefreshMiniPeek(false);
+                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Hover reveals the unclipped portrait");
+                type.GetField("peekHovered",Private).SetValue(widget,false);
+                widget.RefreshMiniPeek(false);
+                Check(offset.Y>0 && button.ClipToBounds && pill.Visibility==Visibility.Visible,"Leaving restores Mini Peek");
+                alerts.MiniPeek=false;
+                widget.RefreshMiniPeek(false);
+                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Disabling Mini Peek clears offset, clipping and pill");
+
+                double bx=Canvas.GetLeft(button),by=Canvas.GetTop(button);
+                var corner=new Point(bx+2,by+2);
+                var chest=new Point(bx+65,by+95);
+                Check(widget.ShouldHitTestTransparent(corner) && !widget.ShouldHitTestTransparent(chest),
+                      "Neon transparent corner passes through while opaque chest stays clickable");
+                widget.UpdateLayout();
+                Check(NativeClickThrough(widget,corner) && !NativeClickThrough(widget,chest),
+                      "WM_NCHITTEST maps negative screen coordinates to the correct portrait pixels");
+                TestV130Skins(widget,dir,(Image)button.Content);
+
+                string snapshot=Path.Combine(dir,AccountSnapshotStore.FileName);
+                Func<IntPtr,Quota.AccountInfo> reader=w=>new Quota.AccountInfo{Email="cyanna@gmail.com",PlanName="Ultra"};
+                type.GetField("readAccountInfo",Private).SetValue(widget,reader);
+                alerts.RecordAccountSnapshots=false;
+                widget.HandleQuotaGroups(groups);
+                Check(!(bool)field("recordingAccountSnapshot") && !File.Exists(snapshot),"Disabled recording skips the account lookup");
+                alerts.RecordAccountSnapshots=true;
+                widget.HandleQuotaGroups(groups);
+                WaitUntil(()=>File.Exists(snapshot),3000);
+                Check(File.Exists(snapshot),"Quota observation records account-quotas.json");
+                var json=File.ReadAllText(snapshot);
+                Check(json.Contains("cy***a@gmail.com") && json.Contains("Ultra") && !json.Contains("cyanna@gmail.com"),
+                    "Account snapshot includes only the masked email and plan");
+                widget.HandleQuotaGroups(groups);
+                Check(!(bool)field("recordingAccountSnapshot") && ((AccountSnapshotStore)field("accountSnapshots")).ActiveAccountId==
+                      AccountSnapshotStore.ComputeAccountId("cyanna@gmail.com"),"Identical quota skips a second lookup and keeps the active account");
+
+                widget.SetSelectedModel("Claude Sonnet");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var content=(Viewbox)field("bubbleContent");
+                WaitUntil(()=>content.Child is BalanceCard,3000);
+                var card=content.Child as BalanceCard;
+                Check(card!=null && card.SelectedGroupIndex==1,"Active Claude model opens the second balance tab");
+                var bubble=(Grid)field("bubble");
+                var center=new Point(Canvas.GetLeft(bubble)+bubble.Width/2,Canvas.GetTop(bubble)+bubble.Height/2);
+                Check(bubble.Visibility==Visibility.Visible && !widget.ShouldHitTestTransparent(center),"Visible balance bubble captures clicks");
+                var tabs=((StackPanel)card.Children[3]).Children.OfType<StackPanel>().Single();
+                var click=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent};
+                tabs.Children[0].RaiseEvent(click);
+                Check(click.Handled && card.SelectedGroupIndex==0 && Equals(field("preferredQuotaGroup"),"Gemini Models") &&
+                      content.Child==card && (bool)field("balanceBubble") && !(bool)field("quoteBubble"),"Tab click saves preference without switching to a quote");
+                var message=(TextBlock)field("message");
+                var showQuote=type.GetMethod("ShowQuote",Private,null,new[]{typeof(QuoteItem)},null);
+                foreach(var sample in new[]{Tuple.Create("新的一句！",QuoteSize.Large,23.0),Tuple.Create("降级文字",QuoteSize.Medium,16.5)}){
+                    showQuote.Invoke(widget,new object[]{new QuoteItem{Text=sample.Item1,Size=sample.Item2}});
+                    Check(content.Child==message && message.Text==sample.Item1 && message.FontSize==sample.Item3,
+                        "Fitting short quote keeps exact text and display size: "+sample.Item1);
+                }
+                const string quote="「先别着急，」小猫咪抬起头说，「窗外还有好多星星在等你，等你准备好了，我们就一起出发去看星星吧……」";
+                showQuote.Invoke(widget,new object[]{new QuoteItem{Text=quote,Size=QuoteSize.Large}});
+                var lines=message.Text.Split('\n');
+                Check(content.Child==message && message.FontSize<23.0 && lines.Length>1 && string.Concat(lines)==quote &&
+                      lines.All(line=>line.Length>0 && "，。！？…」".IndexOf(line[0])<0),"Kinsoku wraps and shrinks a 50-character quote without losing punctuation");
+            }
+        }finally{Directory.Delete(dir,true);}
     }
 
     static void TestUsageCardVisualLayout(){

@@ -1,18 +1,23 @@
-# Hakimi Plugin v1.2.1
+# Hakimi Plugin v1.3.0
 
-Windows x64 版（2026-12-28 20:51）。针对音频播放链路、任务完成语音漏播与 Windows 通知拦截场景的专项热修。
+Windows x64 版（2026-12-29 18:52）。五线并行升级大版本：涵盖侧栏自动避让、边缘半身探头、像素级透明点击穿透、本地双帧 PNG 皮肤免编译热加载、多账号脱敏配额快照看板、多模型胶囊页签气泡、中文标点禁则断行与发版完整性审计闸门。
 
-## 本版修复
+## 本版亮点
 
-- **修复任务完成语音漏播与并发/后台结算漏响**：
-  - `DesktopAlert.PlayWavFile` / `PlayChime` 改用每次新建句柄的直连 WinMM `waveOutOpen(WAVE_MAPPER)` 播放（校验 `WHDR_DONE`、有限超时保护与延迟安全释放），彻底避免 `SoundPlayer` 吞掉短 WAV（如 400ms 语音）；失败才回退 `SoundPlayer` 并把异常写入 `error.log`。
-  - 新增 `TurnUsage.LatestNoticeUtc` 与 `Widget.AlertForNotice`：单会话 `Stop` 结算后即便存在其他并发或残留 `.turn` 仍立即播报完成语音；后台结算通过 `balanceChanged` 立即唤醒播报并保留前台消耗气泡，同时严格去重绝不双响。
-- **修复长跑／休眠唤醒／切设备后戳猫音效失灵**：
-  - `GestureOutput` 写入失败自动关闭重建句柄并重试一次；`GestureAudio.InvalidateDevice()` 在系统休眠恢复（`PowerModes.Resume`）与锁屏解锁（`SessionUnlock`）时主动重建默认音频输出设备。
-- **修复 `0x803E0111` 通知拦截延迟与周额重置双响**：
-  - Windows 通知被系统设置拦截（`HRESULT 0x803E0111`）时立即短路二次 `FallbackAppId` 重试并第一时间触发音频回退；`WeeklyReset` 报喜改为静音 Toast + 单次和弦播放，彻底消除双响。
-- **回归测试扩充**：
-  - 在 `tests/CompanionAudit.cs` 与 `tests/SoundAudit.cs` 新增并发/后台结算语音、残留 peer 过期防复响、`WeeklyReset` 拦截单响、`0x803E0111` 快速回退、`GestureAudio` 设备失效重建与 PCM 格式边界测试。
+- **右侧面板自动避让 + 边缘半身探头（Mini Peek）**：
+  - 自动感知右侧停靠的侧边栏（Soul Studio、Monitor、Browser、DevTools 等）并临时左移猫猫与气泡，绝不改写原记忆 `layout.txt`；关闭侧栏即无缝归位。
+  - 可选开启「边缘半身探头模式」（右键菜单或设置窗开关），贴底待机仅露猫耳与迷你额度胶囊，悬停丝滑滑出。
+- **像素级 Alpha 点击穿透 + 本地双帧 PNG 皮肤免编译热加载**：
+  - 原生 `WM_NCHITTEST` 按立绘 Alpha 遮罩将透明外缘透传给底层窗口（`HTTRANSPARENT`），支持镜像翻转与四壁爬行旋转，告别误点猫耳角落。
+  - 将 `<名称>.png`（可选 `<名称>.pressed.png`）放入 `%LOCALAPPDATA%\QuotaBuddy\skins\` 即可在「角色形象」菜单热加载，按双帧联合 Alpha 包围盒零漂移裁切，带 36×36 高清圆形头像与安全校验（防路径穿越与重解析点）。
+- **多账号纯本地脱敏配额快照看板（最多 4 号）**：
+  - 在「用量账本与趋势」顶部展示最近 4 个账号的 5 小时／每周余量与实时推算重置状态，磁盘仅存哈希 ID 与脱敏邮箱（零明文邮箱），支持一键 `×` 遗忘。
+- **多模型胶囊页签气泡 + 中文标点禁则断行（CJK Kinsoku）**：
+  - 多模型分组余额气泡自动升级为可点击／可滚轮切换的胶囊页签（带低额珊瑚红圆点与智能初选），单分组保持原版布局。
+  - 语录气泡内置行首／行尾中文标点禁则与椭圆弦宽字号拟合，长语录也能贴合气泡舒适排版。
+- **区形态锚点恢复 & 发版完整性审计闸门**：
+  - 退出「！？区区？！」区形态自动还原启用前记住的原停靠位置。
+  - `package.ps1` 集成 `ReleaseAudit` 五端版本锁、Git 追踪校验、ZIP 二次开包魔数头与个人路径零泄露门禁。
 
 ## 安装方式
 
@@ -20,4 +25,4 @@ Windows x64 版（2026-12-28 20:51）。针对音频播放链路、任务完成�
 agy plugin install https://github.com/CyanideNahida/Hakimi-Plugin.git
 ```
 
-或下载 Release 附件中的 `hakimi-plugin-1.2.1-windows-x64.zip` 与 `.sha256` 校验后解压执行 `agy plugin install .\hakimi-plugin`。
+或下载 Release 附件中的 `hakimi-plugin-1.3.0-windows-x64.zip` 与 `.sha256` 校验后解压执行 `agy plugin install .\hakimi-plugin`。

@@ -10,6 +10,7 @@ internal sealed class SettingsWindow : EditorWindow {
     readonly Action<bool> onApply;
     readonly Action onTestToast;
     readonly CheckBox chkShowAll,chkWorkingPulse,chkMicroAnim,chkCrawlerMode,chkSoulSync,chkTurnSound,chkTurnToast,chkApproval,chkQuestion,chkRefill;
+    readonly CheckBox chkAvoidSidePane,chkMiniPeek,chkRecordSnapshots;
     readonly Slider sldUsageSec,sldIdleSec,sldVolume,sldDebounce;
     readonly TextBlock valUsageSec,valIdleSec,valVolume,valDebounce;
     bool syncing;
@@ -20,8 +21,10 @@ internal sealed class SettingsWindow : EditorWindow {
         this.onTestToast=onTestToast;
         Title="挂件设置";
         Width=472;MinWidth=400;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.CanMinimize;
+        MaxHeight=Math.Max(540,SystemParameters.WorkArea.Height-40);
 
-        var root=new StackPanel{Margin=new Thickness(18,14,18,16)};
+        var root=new DockPanel{Margin=new Thickness(18,14,18,16)};
+        var cards=new StackPanel();
 
         // Header
         var header=new StackPanel{Margin=new Thickness(2,0,2,14)};
@@ -29,6 +32,7 @@ internal sealed class SettingsWindow : EditorWindow {
         var sub=new TextBlock{Text="调整气泡停留时长、提醒偏好与模型显示，修改即时生效。",FontSize=12,Margin=new Thickness(0,3,0,0)};
         if(!SystemParameters.HighContrast)sub.SetResourceReference(TextBlock.ForegroundProperty,"MenuMuted");
         header.Children.Add(sub);
+        DockPanel.SetDock(header,Dock.Top);
         root.Children.Add(header);
 
         // Card 1: Bubble & Display
@@ -38,11 +42,14 @@ internal sealed class SettingsWindow : EditorWindow {
         bubbleStack.Children.Add(MakeSliderRow("余额/语录停留",3,15,1,settings.IdleBubbleSeconds,out sldIdleSec,out valIdleSec,v=>((int)Math.Round(v))+" 秒"));
         bubbleStack.Children.Add(MakeDivider());
         bubbleStack.Children.Add(MakeToggleRow("显示全部模型额度","同时展示与统计 Claude / GPT 模型分组余量",settings.ShowAllModels,out chkShowAll));
+        bubbleStack.Children.Add(MakeToggleRow("右侧面板自动避让","检测右侧侧边栏/面板时自动左移避让，不覆盖原记忆位置",settings.AvoidSidePane,out chkAvoidSidePane));
+        bubbleStack.Children.Add(MakeToggleRow("边缘半身探头模式","靠底边待机时收起半身仅露猫耳与迷你额度，悬停平滑滑出",settings.MiniPeek,out chkMiniPeek));
+        bubbleStack.Children.Add(MakeToggleRow("多账号配额快照","纯本地脱敏记录最近 4 个账号余量与重置倒计时（仅存哈希与脱敏邮箱）",settings.RecordAccountSnapshots,out chkRecordSnapshots));
         bubbleStack.Children.Add(MakeToggleRow("呼吸动效与干活角标","AI 运行期间展示轻呼吸动画与三点状态角标",settings.WorkingPulse,out chkWorkingPulse));
         bubbleStack.Children.Add(MakeToggleRow("活人感微动画","待机轻眨眼、干活轻抖耳、5 分钟打瞌睡飘 Zzz 与低周额表情",settings.MicroAnim,out chkMicroAnim));
         bubbleStack.Children.Add(MakeToggleRow("！？区区？！区形态 (Beta)","四壁贴墙爬行巡逻形态，干活期间触发专属狂爬动画",settings.CrawlerMode,out chkCrawlerMode));
         bubbleStack.Children.Add(MakeToggleRow("随模型切换 Soul 人格","切换 Hydrogen / Helium / Neon / Carbon 时自动同步 agy-soul 全局角色卡",settings.SyncSoulPersona,out chkSoulSync));
-        root.Children.Add(WrapCard(bubbleStack,new Thickness(0,0,0,12)));
+        cards.Children.Add(WrapCard(bubbleStack,new Thickness(0,0,0,12)));
 
         // Card 2: Sound & Alerts
         var alertStack=new StackPanel();
@@ -55,10 +62,10 @@ internal sealed class SettingsWindow : EditorWindow {
         alertStack.Children.Add(MakeToggleRow("等待审批提醒","命令或工具弹出 Allow / Deny 权限审批时提醒",settings.ApprovalAlert,out chkApproval));
         alertStack.Children.Add(MakeToggleRow("选择题提问提醒","Agent 弹出选择题卡片等你选方案时提醒",settings.QuestionAlert,out chkQuestion));
         alertStack.Children.Add(MakeToggleRow("额度回满弹窗提醒","五小时或每周额度恢复 100% 时通知",settings.RefillToast,out chkRefill));
-        root.Children.Add(WrapCard(alertStack,new Thickness(0,0,0,14)));
+        cards.Children.Add(WrapCard(alertStack,new Thickness(0)));
 
         // Footer
-        var footer=new DockPanel{LastChildFill=false};
+        var footer=new DockPanel{LastChildFill=false,Margin=new Thickness(0,14,0,0)};
         var testBtn=new Button{Content="测试右下角提醒",Padding=new Thickness(11,5,11,5),MinHeight=30};
         var resetBtn=new Button{Content="恢复默认",Padding=new Thickness(10,5,10,5),MinHeight=30,Margin=new Thickness(0,0,6,0)};
         var doneBtn=new Button{Content="完成",Padding=new Thickness(16,5,16,5),MinHeight=30};
@@ -73,7 +80,13 @@ internal sealed class SettingsWindow : EditorWindow {
         footer.Children.Add(testBtn);
         footer.Children.Add(doneBtn);
         footer.Children.Add(resetBtn);
+        DockPanel.SetDock(footer,Dock.Bottom);
         root.Children.Add(footer);
+        root.Children.Add(new ScrollViewer{
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            Content=cards
+        });
 
         Content=root;
 
@@ -84,6 +97,9 @@ internal sealed class SettingsWindow : EditorWindow {
         WireSlider(sldDebounce,valDebounce,v=>v.ToString("0.0",CultureInfo.InvariantCulture)+" 秒",v=>{settings.TurnDebounceMs=(int)Math.Round(v*1000.0);});
 
         WireToggle(chkShowAll,v=>{settings.ShowAllModels=v;});
+        WireToggle(chkAvoidSidePane,v=>{settings.AvoidSidePane=v;});
+        WireToggle(chkMiniPeek,v=>{settings.MiniPeek=v;});
+        WireToggle(chkRecordSnapshots,v=>{settings.RecordAccountSnapshots=v;});
         WireToggle(chkWorkingPulse,v=>{settings.WorkingPulse=v;});
         WireToggle(chkMicroAnim,v=>{settings.MicroAnim=v;});
         WireToggle(chkCrawlerMode,v=>{settings.CrawlerMode=v;});
@@ -150,7 +166,7 @@ internal sealed class SettingsWindow : EditorWindow {
         DockPanel.SetDock(toggle,Dock.Right);
         var textStack=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
         textStack.Children.Add(new TextBlock{Text=title,FontSize=13,FontWeight=FontWeights.SemiBold});
-        var descBlock=new TextBlock{Text=desc,FontSize=11,Margin=new Thickness(0,1,0,0),TextTrimming=TextTrimming.CharacterEllipsis};
+        var descBlock=new TextBlock{Text=desc,FontSize=11,Margin=new Thickness(0,1,0,0),TextWrapping=TextWrapping.Wrap};
         if(!SystemParameters.HighContrast)descBlock.SetResourceReference(TextBlock.ForegroundProperty,"MenuMuted");
         textStack.Children.Add(descBlock);
         row.Children.Add(toggle);
@@ -194,6 +210,9 @@ internal sealed class SettingsWindow : EditorWindow {
             settings.CrawlerMode=def.CrawlerMode;
             settings.PatrolLoop=def.PatrolLoop;
             settings.ShowAllModels=def.ShowAllModels;
+            settings.AvoidSidePane=def.AvoidSidePane;
+            settings.MiniPeek=def.MiniPeek;
+            settings.RecordAccountSnapshots=def.RecordAccountSnapshots;
             settings.SyncSoulPersona=def.SyncSoulPersona;
             settings.SoundVolume=def.SoundVolume;
             settings.UsageBubbleSeconds=def.UsageBubbleSeconds;
@@ -205,6 +224,9 @@ internal sealed class SettingsWindow : EditorWindow {
             sldVolume.Value=settings.SoundVolume;valVolume.Text=settings.SoundVolume+"%";
             sldDebounce.Value=settings.TurnDebounceMs/1000.0;valDebounce.Text=(settings.TurnDebounceMs/1000.0).ToString("0.0",CultureInfo.InvariantCulture)+" 秒";
             chkShowAll.IsChecked=settings.ShowAllModels;
+            chkAvoidSidePane.IsChecked=settings.AvoidSidePane;
+            chkMiniPeek.IsChecked=settings.MiniPeek;
+            chkRecordSnapshots.IsChecked=settings.RecordAccountSnapshots;
             chkWorkingPulse.IsChecked=settings.WorkingPulse;
             chkMicroAnim.IsChecked=settings.MicroAnim;
             chkCrawlerMode.IsChecked=settings.CrawlerMode;
