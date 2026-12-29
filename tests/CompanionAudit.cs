@@ -584,6 +584,9 @@ internal static class CompanionAudit {
                 Check(!AlertSettings.Load(Path.Combine(dir,"alerts.txt")).MicroAnim,"MicroAnim=false persists round-trip");
 
                 // 9. Crawler form & wall patrol (2.6 beta): form switch, 3-frame idle & 24-frame working sprites, 4-edge rotation, patrol stepping & clean teardown.
+                var dockField=(EdgeDock)type.GetField("dock",Private).GetValue(widget);
+                dockField.Restore("Left",0.42);
+                type.GetMethod("SaveLayout",Private).Invoke(widget,null);
                 widget.SetSelectedModel("Gemini 4 Neon High");
                 var neonBeforeCrawler=portraitImg.Source;
                 widget.SwitchForm(true);
@@ -619,12 +622,19 @@ internal static class CompanionAudit {
                 widget.StepPatrol(0.2);
                 var movedPt=(Point)type.GetField("mascotAt",Private).GetValue(widget);
                 Check(movedPt.X<200,"StepPatrol moves crawler along the wall");
-                // Switching back to 好女孩 tears down patrol hook, resets rotation and restores exact Neon portrait.
+                // Saving layout while patrolling must not overwrite the remembered Good-Girl dock anchor.
+                type.GetMethod("SaveLayout",Private).Invoke(widget,null);
+                string savedLayoutText=File.ReadAllText(Path.Combine(dir,"layout.txt"));
+                Check(savedLayoutText.Contains("edge=Left") && savedLayoutText.Contains("fraction=0.42"),
+                    "SaveLayout in crawler mode preserves the original Good-Girl dock position");
+                // Switching back to 好女孩 tears down patrol hook, resets rotation, restores original anchor & Neon portrait.
                 widget.SwitchForm(false);
+                var facingTr=(ScaleTransform)type.GetField("portraitFacing",Private).GetValue(widget);
                 Check(!mediaField.IsCrawlerMode && !mediaField.IsPatrolSkin && Math.Abs(rot.Angle)<0.01 &&
+                      dockField.EdgeName=="Left" && Math.Abs(dockField.Fraction-0.42)<0.001 && facingTr.ScaleX==-1 &&
                       speedMenu.Visibility==Visibility.Collapsed && edgeMenu.Visibility==Visibility.Collapsed &&
                       ReferenceEquals(portraitImg.Source,neonBeforeCrawler),
-                    "SwitchForm(false) cleanly restores 好女孩 portrait, hides patrol menus and resets transform");
+                    "SwitchForm(false) cleanly restores original remembered dock anchor, facing, 好女孩 portrait and resets transform");
                 Check(!(bool)type.GetField("patrolRenderHooked",Private).GetValue(widget),
                     "SwitchForm(false) unhooks CompositionTarget.Rendering");
                 }finally{

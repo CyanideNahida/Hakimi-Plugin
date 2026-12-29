@@ -102,6 +102,8 @@ internal sealed class Widget : Decorator, IDisposable {
     int patrolDir=-1;
     double patrolSpeedMultiplier=1.0;
     bool patrolPaused,patrolRenderHooked;
+    string goodGirlEdge="Right";
+    double goodGirlFraction=1.0;
     double placedBoundsWidth,placedBoundsHeight,placedMascotLocalX,placedMascotLocalY,placedMascotWidth,placedMascotHeight;
     string placedEdgeName;
     double placedPatrolAngle;
@@ -751,8 +753,10 @@ internal sealed class Widget : Decorator, IDisposable {
     }
     string FormatLayout(){
         int zoom=(int)Math.Round(zoomSlider.Value);
+        string edge=(alerts.CrawlerMode || media.IsPatrolSkin)?goodGirlEdge:dock.EdgeName;
+        double frac=(alerts.CrawlerMode || media.IsPatrolSkin)?goodGirlFraction:dock.Fraction;
         return string.Format(System.Globalization.CultureInfo.InvariantCulture,"zoom={0}\nedge={1}\nfraction={2:R}",
-            zoom,dock.EdgeName,dock.Fraction);
+            zoom,edge,frac);
     }
     void LoadLayout(){
         savedLayout=null;
@@ -780,9 +784,17 @@ internal sealed class Widget : Decorator, IDisposable {
                     }
                 }
                 if(edgeName!=null && hasFraction && dock.Restore(edgeName,fraction)){
+                    goodGirlEdge=dock.EdgeName;
+                    goodGirlFraction=dock.Fraction;
                     SetPortraitFacing(dock.IsLeft?-1:1);
                     placedZoom=0;
+                }else{
+                    goodGirlEdge=dock.EdgeName;
+                    goodGirlFraction=dock.Fraction;
                 }
+            }else{
+                goodGirlEdge=dock.EdgeName;
+                goodGirlFraction=dock.Fraction;
             }
             savedLayout=FormatLayout();
         }catch(IOException){savedLayout=FormatLayout();}
@@ -1431,12 +1443,20 @@ internal sealed class Widget : Decorator, IDisposable {
     }
     void ApplyCrawlerMode(bool save){
         bool crawler=alerts.CrawlerMode;
+        bool wasPatrol=media.IsPatrolSkin;
+        if(crawler && !wasPatrol){
+            goodGirlEdge=dock.EdgeName;
+            goodGirlFraction=dock.Fraction;
+        }
         SyncFormMenuChecks();
         StopBlink();
         if(crawler && (dozingVisual || media.IsDozing))SetDozingVisual(false,false);
         media.SetCrawlerMode(crawler);
         media.Select(currentModel,pinnedName);
         media.SetWorking(agentWorking);
+        if(!crawler && wasPatrol){
+            dock.Restore(goodGirlEdge,goodGirlFraction);
+        }
         if(save)alerts.Save(alertsPath);
         SyncPatrolWallTransform(button.Width,button.Height);
         SyncPatrolTimersAndMenu();
@@ -2251,6 +2271,8 @@ internal sealed class Widget : Decorator, IDisposable {
         }
         bool wasLeft=dock.IsLeft;
         dock.Snap(position,travel);
+        goodGirlEdge=dock.EdgeName;
+        goodGirlFraction=dock.Fraction;
         bool flipped=wasLeft!=dock.IsLeft;
         if(flipped)placedZoom=0;
         double target=dock.IsLeft?-1:1;
