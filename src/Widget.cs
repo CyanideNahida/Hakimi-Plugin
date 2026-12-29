@@ -59,6 +59,7 @@ internal sealed class Widget : Decorator, IDisposable {
     readonly int builtInAppearanceCount;
     readonly MenuItem formMenu=new MenuItem{Header="形态 (Beta)"};
     readonly MenuItem miniPeekItem=new MenuItem{Header="边缘半身探头",IsCheckable=true,IsChecked=false};
+    readonly MenuItem miniQuotaItem=new MenuItem{Header="迷你额度胶囊",IsCheckable=true,IsChecked=false};
     readonly MenuItem goodGirlFormItem=new MenuItem{Header="好女孩",IsCheckable=true,IsChecked=true};
     readonly MenuItem crawlerFormItem=new MenuItem{Header="！？区区？！ (Beta)",IsCheckable=true,IsChecked=false};
     readonly MenuItem patrolSpeedMenu=new MenuItem{Header="巡逻速度",Visibility=Visibility.Collapsed};
@@ -242,6 +243,7 @@ internal sealed class Widget : Decorator, IDisposable {
         };
         pill.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;ClickMascot();};
         pill.MouseEnter+=(s,e)=>{
+            if(!alerts.MiniPeek)return;
             // Leave the pill in place for a direct click before waking on a sustained hover.
             peekHovered=true;
             peekRetractTimer.Stop();
@@ -254,7 +256,14 @@ internal sealed class Widget : Decorator, IDisposable {
         if(shown && !closedForSession && alerts.MiniPeek)peekRetractTimer.Start();
         else peekHovered=false;
     }
-    void UpdateMiniQuotaPill(double offset){
+    bool ShouldShowMiniQuotaPill(){
+        return alerts.MiniQuotaPill && shown && !closedForSession && !expanded && !dragging && !media.IsPatrolSkin;
+    }
+    void UpdateMiniQuotaPill(double peekOffset){
+        if(!ShouldShowMiniQuotaPill()){
+            miniQuotaPill.Visibility=Visibility.Collapsed;
+            return;
+        }
         decimal frac;
         string label=MiniPeekHelper.FormatMiniQuotaLabel(latestQuotaGroups,out frac);
         if(string.IsNullOrEmpty(label)){
@@ -267,7 +276,11 @@ internal sealed class Widget : Decorator, IDisposable {
         miniQuotaPill.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
         var size=miniQuotaPill.DesiredSize;
         double x=placedMascotLocalX+(button.Width-size.Width)/2;
-        double y=placedMascotLocalY+offset-size.Height-3;
+        double y=peekOffset>0.5
+            ?(placedMascotLocalY+peekOffset-size.Height-3)
+            :(placedMascotLocalY>=size.Height+2
+                ?(placedMascotLocalY-size.Height-2)
+                :(placedMascotLocalY+button.Height+2));
         Canvas.SetLeft(miniQuotaPill,Math.Max(0,Math.Min(x,Math.Max(0,placedBoundsWidth-size.Width))));
         Canvas.SetTop(miniQuotaPill,Math.Max(0,Math.Min(y,Math.Max(0,placedBoundsHeight-size.Height))));
     }
@@ -304,10 +317,8 @@ internal sealed class Widget : Decorator, IDisposable {
             shown,peekHovered,expanded,pressed,dragging,sizeMenu.IsOpen,approvalPending,bgWaitingCount,closedForSession);
         double targetY=MiniPeekHelper.ComputePeekOffsetY(wantCollapse,button.Height);
         peekCollapsed=wantCollapse;
-        if(wantCollapse){
-            button.ClipToBounds=true;
-            UpdateMiniQuotaPill(targetY);
-        }else miniQuotaPill.Visibility=Visibility.Collapsed;
+        if(wantCollapse)button.ClipToBounds=true;
+        UpdateMiniQuotaPill(targetY);
         PositionMascotOverlays(placedZoom,targetY);
 
         // Placement and quota updates can arrive during a slide. Keep its original end time.
@@ -501,6 +512,14 @@ internal sealed class Widget : Decorator, IDisposable {
             RefreshMiniPeek();
         };
         sizeMenu.Items.Add(miniPeekItem);
+        miniQuotaItem.Click+=(s,e)=>{
+            alerts.MiniQuotaPill=!alerts.MiniQuotaPill;
+            miniQuotaItem.IsChecked=alerts.MiniQuotaPill;
+            alerts.Save(alertsPath);
+            RefreshMiniPeek();
+            if(alerts.MiniQuotaPill && latestQuotaGroups==null && shown && !expanded)ReadBalance();
+        };
+        sizeMenu.Items.Add(miniQuotaItem);
         Action syncPatrolSpeedChecks=()=>{
             patrolPauseItem.IsChecked=patrolPaused;
             foreach(var entry in patrolSpeedMenu.Items){
@@ -1346,8 +1365,10 @@ internal sealed class Widget : Decorator, IDisposable {
         if(media.IsCrawlerMode!=alerts.CrawlerMode)ApplyCrawlerMode(false);
         else{SyncFormMenuChecks();SyncPatrolEdgeChecks();}
         miniPeekItem.IsChecked=alerts.MiniPeek;
+        miniQuotaItem.IsChecked=alerts.MiniQuotaPill;
         if(shown && surface!=null && !surface.IsDisposed)Place(false);
         RefreshMiniPeek();
+        if(alerts.MiniQuotaPill && latestQuotaGroups==null && shown && !expanded)ReadBalance();
         UpdateBreathingVisual();
         if(showAllChanged){
             balanceEpoch++;
@@ -1794,6 +1815,7 @@ internal sealed class Widget : Decorator, IDisposable {
         patrolSpeedMenu.Visibility=isPatrol?Visibility.Visible:Visibility.Collapsed;
         patrolEdgeMenu.Visibility=isPatrol?Visibility.Visible:Visibility.Collapsed;
         miniPeekItem.Visibility=isPatrol?Visibility.Collapsed:Visibility.Visible;
+        miniQuotaItem.Visibility=isPatrol?Visibility.Collapsed:Visibility.Visible;
         if(isPatrol)SyncPatrolEdgeChecks();
         if(shown && !closedForSession && isPatrol){
             double facing=PatrolFacingScale();
@@ -2040,7 +2062,7 @@ internal sealed class Widget : Decorator, IDisposable {
     internal void HandleQuotaGroups(List<Quota.Group> groups){
         if(groups==null || groups.Count==0 || closedForSession)return;
         latestQuotaGroups=groups;
-        if(peekCollapsed)RefreshMiniPeek();
+        if(peekCollapsed || alerts.MiniQuotaPill)RefreshMiniPeek();
         MaybeRecordAccountSnapshot(groups);
         UpdateLowWeeklyExpression();
         foreach(var g in groups){
@@ -2820,6 +2842,7 @@ internal sealed class Widget : Decorator, IDisposable {
         placedEdgeName=dock.EdgeName;placedPatrolAngle=patrolEdgeRotate.Angle;placedDragging=dragging;placedReserveBubble=reserveBubble;
         if(media.IsPatrolSkin || media.HasSpriteAnimation)SyncPatrolTimersAndMenu();
         RefreshMiniPeek();
+        if(alerts.MiniQuotaPill && latestQuotaGroups==null && inFlight==null && shown && !expanded)ReadBalance();
     }
     TimeSpan nextDiscovery;
     IntPtr SelectHost(IntPtr front,out int pid,out bool hostMenuActive){

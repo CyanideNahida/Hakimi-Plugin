@@ -27,6 +27,7 @@ internal sealed class AlertSettings {
     internal bool SyncSoulPersona=true;
     internal bool AvoidSidePane=true;
     internal bool MiniPeek=false;
+    internal bool MiniQuotaPill=false;
     internal bool RecordAccountSnapshots=true;
     internal int SoundVolume=100;
     internal int UsageBubbleSeconds=8;
@@ -76,6 +77,7 @@ internal sealed class AlertSettings {
                 else if(key.Equals("syncSoulPersona",StringComparison.OrdinalIgnoreCase))settings.SyncSoulPersona=enabled;
                 else if(key.Equals("avoidSidePane",StringComparison.OrdinalIgnoreCase))settings.AvoidSidePane=enabled;
                 else if(key.Equals("miniPeek",StringComparison.OrdinalIgnoreCase))settings.MiniPeek=enabled;
+                else if(key.Equals("miniQuotaPill",StringComparison.OrdinalIgnoreCase))settings.MiniQuotaPill=enabled;
                 else if(key.Equals("recordAccountSnapshots",StringComparison.OrdinalIgnoreCase))settings.RecordAccountSnapshots=enabled;
             }
         }catch(IOException){}catch(UnauthorizedAccessException){}
@@ -86,7 +88,7 @@ internal sealed class AlertSettings {
         if(string.IsNullOrEmpty(path))return;
         string content=string.Format(
             "refillToast={0}\r\napprovalAlert={1}\r\nturnCompleteSound={2}\r\nturnCompleteToast={3}\r\nworkingPulse={4}\r\nshowAllModels={5}\r\nsoundVolume={6}\r\nusageBubbleSec={7}\r\nidleBubbleSec={8}\r\nturnDebounceMs={9}\r\nsyncSoulPersona={10}\r\nquestionAlert={11}\r\nmicroAnim={12}\r\ncrawlerMode={13}\r\npatrolLoop={14}\r\n"+
-            "avoidSidePane={15}\r\nminiPeek={16}\r\nrecordAccountSnapshots={17}\r\n",
+            "avoidSidePane={15}\r\nminiPeek={16}\r\nrecordAccountSnapshots={17}\r\nminiQuotaPill={18}\r\n",
             RefillToast?1:0,ApprovalAlert?1:0,TurnCompleteSound?1:0,TurnCompleteToast?1:0,WorkingPulse?1:0,ShowAllModels?1:0,
             Math.Max(0,Math.Min(100,SoundVolume)),
             Math.Max(4,Math.Min(20,UsageBubbleSeconds)),
@@ -99,7 +101,8 @@ internal sealed class AlertSettings {
             PatrolLoop?1:0,
             AvoidSidePane?1:0,
             MiniPeek?1:0,
-            RecordAccountSnapshots?1:0);
+            RecordAccountSnapshots?1:0,
+            MiniQuotaPill?1:0);
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             Directory.CreateDirectory(Path.GetDirectoryName(path));

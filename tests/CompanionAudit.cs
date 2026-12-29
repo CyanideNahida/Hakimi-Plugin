@@ -48,7 +48,7 @@ internal static class CompanionAudit {
 
     static void TestV130Settings(Widget widget,string path){
         var defaults=AlertSettings.Load(path);
-        Check(defaults.AvoidSidePane && !defaults.MiniPeek && defaults.RecordAccountSnapshots,"v1.3 display and snapshot defaults");
+        Check(defaults.AvoidSidePane && !defaults.MiniPeek && !defaults.MiniQuotaPill && defaults.RecordAccountSnapshots,"v1.3 display and snapshot defaults");
         typeof(Widget).GetMethod("OpenSettingsWindow",Private).Invoke(widget,null);
         var window=(SettingsWindow)typeof(Widget).GetField("settingsWindow",Private).GetValue(widget);
         try{
@@ -59,15 +59,16 @@ internal static class CompanionAudit {
             Func<string,CheckBox> toggle=name=>(CheckBox)typeof(SettingsWindow).GetField(name,Private).GetValue(window);
             var avoid=toggle("chkAvoidSidePane");
             var peek=toggle("chkMiniPeek");
+            var miniQuota=toggle("chkMiniQuotaPill");
             var record=toggle("chkRecordSnapshots");
-            Check(avoid.IsChecked==true && peek.IsChecked==false && record.IsChecked==true,"SettingsWindow shows v1.3 defaults");
-            avoid.IsChecked=false;peek.IsChecked=true;record.IsChecked=false;
+            Check(avoid.IsChecked==true && peek.IsChecked==false && miniQuota.IsChecked==false && record.IsChecked==true,"SettingsWindow shows v1.3 defaults");
+            avoid.IsChecked=false;peek.IsChecked=true;miniQuota.IsChecked=true;record.IsChecked=false;
             var saved=AlertSettings.Load(path);
-            Check(!saved.AvoidSidePane && saved.MiniPeek && !saved.RecordAccountSnapshots,"SettingsWindow saves all three toggles immediately");
+            Check(!saved.AvoidSidePane && saved.MiniPeek && saved.MiniQuotaPill && !saved.RecordAccountSnapshots,"SettingsWindow saves all four toggles immediately");
             typeof(SettingsWindow).GetMethod("ResetDefaults",Private).Invoke(window,null);
             saved=AlertSettings.Load(path);
-            Check(avoid.IsChecked==true && peek.IsChecked==false && record.IsChecked==true &&
-                  saved.AvoidSidePane && !saved.MiniPeek && saved.RecordAccountSnapshots,"ResetDefaults restores controls and persisted settings");
+            Check(avoid.IsChecked==true && peek.IsChecked==false && miniQuota.IsChecked==false && record.IsChecked==true &&
+                  saved.AvoidSidePane && !saved.MiniPeek && !saved.MiniQuotaPill && saved.RecordAccountSnapshots,"ResetDefaults restores controls and persisted settings");
         }finally{window.Close();}
     }
 
@@ -166,15 +167,19 @@ internal static class CompanionAudit {
                 Check(SidePaneDetector.ComputeRightInset(new Size(1280,720),selfProbe,null)==0,"Live side-pane probe ignores widget's own child HWND");
 
                 alerts.MiniPeek=true;
+                alerts.MiniQuotaPill=false;
                 dock.Restore("Bottom",.625);
                 place(true);
                 widget.RefreshMiniPeek(false);
                 var offset=(TranslateTransform)field("portraitPeek");
                 var pill=(Border)field("miniQuotaPill");
-                Check(offset.Y>0 && button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Mini Peek retracts before the first quota observation");
+                Check(offset.Y>0 && button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Mini Peek retracts without showing the pill when MiniQuotaPill is off");
                 Check(field("readAccountInfo")==null,"An injected quota reader disables live account lookups");
                 widget.HandleQuotaGroups(groups);
-                Check(pill.Visibility==Visibility.Visible,"Observed quota reveals the Mini Peek pill");
+                Check(pill.Visibility==Visibility.Collapsed,"MiniQuotaPill=false keeps the pill hidden even after quota arrives");
+                alerts.MiniQuotaPill=true;
+                widget.RefreshMiniPeek(false);
+                Check(pill.Visibility==Visibility.Visible,"Enabling MiniQuotaPill reveals the pill above the peeking ears");
                 var workingBadge=(Border)field("workingBadge");
                 type.GetField("activeTurnCount",Private).SetValue(widget,2);
                 type.GetMethod("UpdateBadgeContent",Private).Invoke(widget,null);
@@ -188,13 +193,18 @@ internal static class CompanionAudit {
                     "The quota pill captures clicks while the empty space above the ears passes through");
                 pill.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=Mouse.MouseEnterEvent});
                 widget.RefreshMiniPeek(false);
-                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Hover reveals the unclipped portrait");
+                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Visible,
+                    "Hover reveals the full unclipped portrait while independent MiniQuotaPill stays visible above the head");
                 type.GetField("peekHovered",Private).SetValue(widget,false);
                 widget.RefreshMiniPeek(false);
                 Check(offset.Y>0 && button.ClipToBounds && pill.Visibility==Visibility.Visible,"Leaving restores Mini Peek");
                 alerts.MiniPeek=false;
                 widget.RefreshMiniPeek(false);
-                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Disabling Mini Peek clears offset, clipping and pill");
+                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Visible,
+                    "Disabling Mini Peek keeps standalone MiniQuotaPill visible on the full-body portrait");
+                alerts.MiniQuotaPill=false;
+                widget.RefreshMiniPeek(false);
+                Check(offset.Y==0 && !button.ClipToBounds && pill.Visibility==Visibility.Collapsed,"Disabling MiniQuotaPill hides the pill");
 
                 double bx=Canvas.GetLeft(button),by=Canvas.GetTop(button);
                 var corner=new Point(bx+2,by+2);

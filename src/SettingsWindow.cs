@@ -10,7 +10,7 @@ internal sealed class SettingsWindow : EditorWindow {
     readonly Action<bool> onApply;
     readonly Action onTestToast;
     readonly CheckBox chkShowAll,chkWorkingPulse,chkMicroAnim,chkCrawlerMode,chkSoulSync,chkTurnSound,chkTurnToast,chkApproval,chkQuestion,chkRefill;
-    readonly CheckBox chkAvoidSidePane,chkMiniPeek,chkRecordSnapshots;
+    readonly CheckBox chkAvoidSidePane,chkMiniPeek,chkMiniQuotaPill,chkRecordSnapshots;
     readonly Slider sldUsageSec,sldIdleSec,sldVolume,sldDebounce;
     readonly TextBlock valUsageSec,valIdleSec,valVolume,valDebounce;
     bool syncing;
@@ -43,7 +43,8 @@ internal sealed class SettingsWindow : EditorWindow {
         bubbleStack.Children.Add(MakeDivider());
         bubbleStack.Children.Add(MakeToggleRow("显示全部模型额度","同时展示与统计 Claude / GPT 模型分组余量",settings.ShowAllModels,out chkShowAll));
         bubbleStack.Children.Add(MakeToggleRow("右侧面板自动避让","检测右侧侧边栏/面板时自动左移避让，不覆盖原记忆位置",settings.AvoidSidePane,out chkAvoidSidePane));
-        bubbleStack.Children.Add(MakeToggleRow("边缘半身探头模式","靠底边待机时收起半身仅露猫耳与迷你额度，悬停平滑滑出",settings.MiniPeek,out chkMiniPeek));
+        bubbleStack.Children.Add(MakeToggleRow("边缘半身探头模式","靠底边待机时收起半身仅露猫耳，悬停或交互时平滑滑出",settings.MiniPeek,out chkMiniPeek));
+        bubbleStack.Children.Add(MakeToggleRow("常驻迷你额度胶囊","在猫猫头顶常驻五小时 / 每周余量小胶囊，独立于半身探头开关",settings.MiniQuotaPill,out chkMiniQuotaPill));
         bubbleStack.Children.Add(MakeToggleRow("多账号配额快照","纯本地脱敏记录最近 4 个账号余量与重置倒计时（仅存哈希与脱敏邮箱）",settings.RecordAccountSnapshots,out chkRecordSnapshots));
         bubbleStack.Children.Add(MakeToggleRow("呼吸动效与干活角标","AI 运行期间展示轻呼吸动画与三点状态角标",settings.WorkingPulse,out chkWorkingPulse));
         bubbleStack.Children.Add(MakeToggleRow("活人感微动画","待机轻眨眼、干活轻抖耳、5 分钟打瞌睡飘 Zzz 与低周额表情",settings.MicroAnim,out chkMicroAnim));
@@ -99,6 +100,7 @@ internal sealed class SettingsWindow : EditorWindow {
         WireToggle(chkShowAll,v=>{settings.ShowAllModels=v;});
         WireToggle(chkAvoidSidePane,v=>{settings.AvoidSidePane=v;});
         WireToggle(chkMiniPeek,v=>{settings.MiniPeek=v;});
+        WireToggle(chkMiniQuotaPill,v=>{settings.MiniQuotaPill=v;});
         WireToggle(chkRecordSnapshots,v=>{settings.RecordAccountSnapshots=v;});
         WireToggle(chkWorkingPulse,v=>{settings.WorkingPulse=v;});
         WireToggle(chkMicroAnim,v=>{settings.MicroAnim=v;});
@@ -212,6 +214,7 @@ internal sealed class SettingsWindow : EditorWindow {
             settings.ShowAllModels=def.ShowAllModels;
             settings.AvoidSidePane=def.AvoidSidePane;
             settings.MiniPeek=def.MiniPeek;
+            settings.MiniQuotaPill=def.MiniQuotaPill;
             settings.RecordAccountSnapshots=def.RecordAccountSnapshots;
             settings.SyncSoulPersona=def.SyncSoulPersona;
             settings.SoundVolume=def.SoundVolume;
@@ -226,6 +229,7 @@ internal sealed class SettingsWindow : EditorWindow {
             chkShowAll.IsChecked=settings.ShowAllModels;
             chkAvoidSidePane.IsChecked=settings.AvoidSidePane;
             chkMiniPeek.IsChecked=settings.MiniPeek;
+            chkMiniQuotaPill.IsChecked=settings.MiniQuotaPill;
             chkRecordSnapshots.IsChecked=settings.RecordAccountSnapshots;
             chkWorkingPulse.IsChecked=settings.WorkingPulse;
             chkMicroAnim.IsChecked=settings.MicroAnim;
