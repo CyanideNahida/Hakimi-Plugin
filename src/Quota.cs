@@ -12,7 +12,19 @@ using System.Web.Script.Serialization;
 
 internal static class Quota {
     const string Endpoint="/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
+    const string UserStatusEndpoint="/exa.language_server_pb.LanguageServerService/GetUserStatus";
     const string GetConversationEndpoint="/product.v1.ConversationService/GetConversation";
+    internal sealed class AccountInfo {
+        public string Email;
+        public string PlanName;
+    }
+    sealed class AccountLookup {
+        internal readonly Stopwatch Age=Stopwatch.StartNew();
+        internal int Port;
+        internal bool Attempted;
+        internal AccountInfo Info;
+    }
+    static readonly Dictionary<int,AccountLookup> AccountCache=new Dictionary<int,AccountLookup>();
     internal enum ConversationRunState { Unknown, Running, Idle, CanceledOrMissing }
     internal sealed class ConversationInfo {
         internal ConversationRunState RunState;
@@ -223,13 +235,16 @@ internal static class Quota {
         return false;
     }
     static string Request(int port,string localAuth,int timeout,Func<string,string> parse) {
-        var req=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:"+port+Endpoint);
+        return Post(port,localAuth,timeout,Endpoint,"{\"forceRefresh\":true}",parse);
+    }
+    static string Post(int port,string localAuth,int timeout,string endpoint,string payload,Func<string,string> parse) {
+        var req=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:"+port+endpoint);
         req.Method="POST";req.Proxy=null;req.AllowAutoRedirect=false;req.KeepAlive=false;
         // Send the small JSON body immediately, including on the first request to a new daemon port.
         req.ServicePoint.Expect100Continue=false;
         req.Timeout=timeout;req.ReadWriteTimeout=timeout+1000;req.ContentType="application/json";
         req.Headers["X-Codeium-Csrf-Token"]=localAuth;
-        var body=Encoding.UTF8.GetBytes("{\"forceRefresh\":true}");req.ContentLength=body.Length;
+        var body=Encoding.UTF8.GetBytes(payload);req.ContentLength=body.Length;
         using(var deadline=new System.Threading.CancellationTokenSource(timeout))
         using(deadline.Token.Register(req.Abort))
         try{
@@ -277,9 +292,15 @@ internal static class Quota {
         return balance;
     }
     internal static string Read(IntPtr window,int timeout,Func<string,string> parse) {
+        string expected;int session;
+        string error=GetWindowHost(window,out expected,out session);
+        if(error!=null)return error;
+        return ReadFromServer(expected,session,timeout,(json,serverPid)=>parse(json));
+    }
+    static string GetWindowHost(IntPtr window,out string expected,out int session) {
+        expected=null;session=-1;
         int pid;GetWindowThreadProcessId(window,out pid);
         if(pid<=0)return "未找到反重力主窗口。";
-        string expected;int session;
         try{
             using(var host=Process.GetProcessById(pid)){
                 if(!host.ProcessName.Equals("Antigravity",StringComparison.OrdinalIgnoreCase))return "未找到反重力主窗口。";
@@ -295,7 +316,7 @@ internal static class Quota {
         catch(InvalidOperationException){return "未找到反重力主窗口。";}
         catch(System.ComponentModel.Win32Exception){return "无法读取反重力进程信息。";}
         catch(UnauthorizedAccessException){return "无法读取反重力进程信息。";}
-        return ReadFromServer(expected,session,timeout,(json,serverPid)=>parse(json));
+        return null;
     }
     static bool TryFindSessionServer(int session,out string expected,out int activePort,out int activeServer,out string auth,out string error) {
         expected=null;activePort=0;activeServer=0;auth=null;error=null;
@@ -367,6 +388,63 @@ internal static class Quota {
             }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}catch(UnauthorizedAccessException){}
         }
         return found;
+    }
+    internal static AccountInfo ParseAccountInfo(string json) {
+        if(string.IsNullOrWhiteSpace(json))return null;
+        try{
+            var root=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
+            var status=Get(root,"userStatus") as IDictionary<string,object>;
+            if(status==null)status=Get(Get(root,"response") as IDictionary<string,object>,"userStatus") as IDictionary<string,object>;
+            string email=Get(status,"email") as string;
+            if(string.IsNullOrWhiteSpace(email))return null;
+            email=email.Trim();
+            int at=email.LastIndexOf('@');
+            if(at<=0 || at==email.Length-1)return null;
+            var planStatus=Get(status,"planStatus") as IDictionary<string,object>;
+            var planInfo=Get(planStatus,"planInfo") as IDictionary<string,object>;
+            string plan=Get(planInfo,"planName") as string;
+            return new AccountInfo{Email=email,PlanName=string.IsNullOrWhiteSpace(plan)?null:plan.Trim()};
+        }catch(Exception){return null;}
+    }
+    internal static AccountInfo ReadAccountInfo(int session,int timeoutMs=4000) {
+        try{
+            string expected,auth,error;int port,server;
+            if(!TryFindSessionServer(session,out expected,out port,out server,out auth,out error))return null;
+            return LookupAccount(server,port,auth,timeoutMs);
+        }catch(Exception){return null;}
+    }
+    internal static AccountInfo ReadAccountInfoForWindow(IntPtr window,int timeoutMs=4000) {
+        try{
+            string expected,auth,error;int session,port,server;
+            if(GetWindowHost(window,out expected,out session)!=null ||
+               !TryFindServer(expected,session,out port,out server,out auth,out error))return null;
+            return LookupAccount(server,port,auth,timeoutMs);
+        }catch(Exception){return null;}
+    }
+    static AccountInfo LookupAccount(int serverPid,int port,string auth,int timeoutMs) {
+        if(timeoutMs<=0)return null;
+        int timeout=Math.Min(timeoutMs,30000);
+        AccountLookup lookup;
+        lock(AccountCache){
+            foreach(int pid in new List<int>(AccountCache.Keys))
+                if(AccountCache[pid].Age.ElapsedMilliseconds>=30000)AccountCache.Remove(pid);
+            if(!AccountCache.TryGetValue(serverPid,out lookup) || lookup.Port!=port)
+                AccountCache[serverPid]=lookup=new AccountLookup{Port=port};
+        }
+        // Share a single in-flight request (including failures) without blocking other servers.
+        if(!System.Threading.Monitor.TryEnter(lookup,timeout))return null;
+        try{
+            if(!lookup.Attempted){
+                lookup.Attempted=true;
+                const string payload="{\"metadata\":{\"ideName\":\"antigravity\",\"extensionName\":\"antigravity\",\"locale\":\"en\"}}";
+                Post(port,auth,timeout,UserStatusEndpoint,payload,json=>{
+                    lookup.Info=ParseAccountInfo(json);
+                    return null;
+                });
+            }
+            var info=lookup.Info;
+            return info==null?null:new AccountInfo{Email=info.Email,PlanName=info.PlanName};
+        }finally{System.Threading.Monitor.Exit(lookup);}
     }
     internal static ConversationInfo ParseConversationInfo(string json,Guid conversationId){
         var info=new ConversationInfo();

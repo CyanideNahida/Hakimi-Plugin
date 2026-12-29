@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,6 +47,7 @@ internal sealed class BalanceCard : StackPanel {
     static readonly Brush WeeklyPillText=BrushOf("#B45309");
     static readonly Brush WarnSurfaceBg=BrushOf("#FFF8E8");
     static readonly Brush NeutralPillBg=BrushOf("#EEF2FA");
+    static readonly Brush InactiveTabInk=BrushOf("#5A658A");
     static readonly Brush CardSurfaceBg=BrushOf("#F7F9FE");
     static readonly Brush GeminiSparkBrush=CreateGeminiGradient();
 
@@ -659,19 +661,285 @@ internal sealed class BalanceCard : StackPanel {
         return ring;
     }
 
+    const string NoLineStart="，。！？、：；…—～·」』】）》〉”’.,!?;:)]}%";
+    const string NoLineEnd="「『【（《〈“‘([{";
+
+    struct QuoteBreak {
+        internal int Offset,Columns,Hanging;
+    }
+
+    // Legal boundaries are independent of font size. Keep opening marks with
+    // what follows and closing marks with the preceding text element.
+    sealed class QuoteParagraph {
+        readonly string text;
+        readonly List<QuoteBreak> breaks=new List<QuoteBreak>{new QuoteBreak()};
+
+        internal QuoteParagraph(string text){
+            this.text=text;
+            var starts=StringInfo.ParseCombiningCharacters(text);
+            int columns=0,hanging=0;
+            for(int i=0;i<starts.Length;i++){
+                char c=text[starts[i]];
+                bool narrow=c<128 || (c>='\uFF61' && c<='\uFFDC') || (c>='\uFFE8' && c<='\uFFEE');
+                int width=narrow?1:2;
+                columns+=width;
+                hanging=NoLineStart.IndexOf(c)>=0?Math.Min(2,hanging+width):0;
+                int next=i+1<starts.Length?starts[i+1]:text.Length;
+                if(next==text.Length || (NoLineEnd.IndexOf(c)<0 && NoLineStart.IndexOf(text[next])<0))
+                    breaks.Add(new QuoteBreak{Offset=next,Columns=columns,Hanging=hanging});
+            }
+        }
+
+        string Slice(int first,int end){
+            int start=breaks[first].Offset;
+            return text.Substring(start,breaks[end].Offset-start);
+        }
+
+        internal bool AppendLines(List<string> lines,int budget,Func<int,string,bool> fits){
+            if(text.Length==0)lines.Add("");
+            for(int first=0;first<breaks.Count-1;){
+                int end=first+1;
+                while(end+1<breaks.Count && breaks[end+1].Columns-breaks[first].Columns-breaks[end+1].Hanging<=budget)
+                    end++;
+                // Weighted columns estimate the break. Real glyphs can be wider
+                // or narrower, and the outside rows have a shorter chord.
+                if(fits!=null){
+                    while(end>first && !fits(lines.Count,Slice(first,end)))end--;
+                    if(end==first)return false;
+                    while(end+1<breaks.Count && fits(lines.Count,Slice(first,end+1)))end++;
+                }
+                lines.Add(Slice(first,end));
+                first=end;
+            }
+            return true;
+        }
+    }
+
+    static string[] QuoteParagraphs(string text){
+        return (text??"").Replace("\r\n","\n").Replace('\r','\n').Split('\n');
+    }
+
+    internal static List<string> SplitQuoteLines(string text,int maxWeightedCols){
+        return SplitQuoteLines(QuoteParagraphs(text).Select(p=>new QuoteParagraph(p)),maxWeightedCols,null);
+    }
+
+    static List<string> SplitQuoteLines(IEnumerable<QuoteParagraph> paragraphs,int maxWeightedCols,Func<int,string,bool> fits){
+        var lines=new List<string>();
+        int budget=Math.Max(4,maxWeightedCols);
+        foreach(var paragraph in paragraphs)
+            if(!paragraph.AppendLines(lines,budget,fits))return null;
+        return lines;
+    }
+
+    static double QuoteChord(double maxWidth,double dy){
+        return maxWidth*Math.Sqrt(Math.Max(0.45,1-dy*dy));
+    }
+
+    static bool FitsQuote(IEnumerable<string> lines,Func<string,FormattedText> measure,double maxWidth,double maxHeight){
+        var metrics=lines.Select(measure).ToArray();
+        double height=metrics.Sum(m=>m.Height);
+        if(height>maxHeight)return false;
+        double y=-height/2;
+        foreach(var line in metrics){
+            double dy=(2*y+line.Height)/maxHeight;
+            if(line.Width>QuoteChord(maxWidth,dy))return false;
+            y+=line.Height;
+        }
+        return true;
+    }
+
+    internal static double FitQuoteFontSize(string text,double preferredFontSize,double minFontSize,
+            double maxWidth,double maxHeight,FontWeight weight,out string wrappedText){
+        var face=new Typeface(BubbleFont,FontStyles.Normal,weight,FontStretches.Normal);
+        var paragraphs=QuoteParagraphs(text);
+        QuoteParagraph[] layout=null;
+        for(double size=Math.Max(preferredFontSize,minFontSize);;size=Math.Max(minFontSize,size-0.5)){
+            // A blank line still occupies one line box in the message TextBlock.
+            Func<string,FormattedText> measure=line=>new FormattedText(line.Length==0?" ":line,
+                CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,face,size,Brushes.Black,1.0);
+            if(FitsQuote(paragraphs,measure,maxWidth,maxHeight)){
+                wrappedText=size==preferredFontSize?text:string.Join("\n",paragraphs);
+                return size;
+            }
+            if(layout==null)layout=paragraphs.Select(p=>new QuoteParagraph(p)).ToArray();
+            int columns=(int)(maxWidth/(size*0.55));
+            double lineHeight=measure("国").Height;
+            // The unwrapped case was checked above. Try each taller centered
+            // block, then verify its actual line heights including font fallback.
+            for(int count=paragraphs.Length+1;count*lineHeight<=maxHeight;count++){
+                var lines=SplitQuoteLines(layout,columns,(row,line)=>{
+                    double dy=(2*row+1-count)*lineHeight/maxHeight;
+                    return row<count && measure(line).Width<=QuoteChord(maxWidth,dy);
+                });
+                if(lines!=null && FitsQuote(lines,measure,maxWidth,maxHeight)){
+                    wrappedText=string.Join("\n",lines);
+                    return size;
+                }
+            }
+            if(size==minFontSize){
+                // An overfull quote at the minimum size must still retain every character.
+                wrappedText=string.Join("\n",SplitQuoteLines(layout,columns,null));
+                return size;
+            }
+        }
+    }
+
+    internal static string ShortGroupTabName(string name){
+        if(string.IsNullOrWhiteSpace(name))return "套餐额度";
+        string label=name.Trim();
+        string lower=label.ToLowerInvariant();
+        bool claude=lower.Contains("claude"),gpt=lower.Contains("gpt") || lower.Contains("openai");
+        if(claude)return gpt?"Claude/GPT":"Claude";
+        if(gpt)return "GPT";
+        if(lower.Contains("gemini"))return "Gemini";
+        foreach(string suffix in new[]{" Models"," Quota"," 额度"," 模型"}){
+            if(label.EndsWith(suffix,StringComparison.OrdinalIgnoreCase))
+                label=label.Substring(0,label.Length-suffix.Length).TrimEnd();
+        }
+        if(label.Length<=10)return label;
+        int end=9;
+        if(char.IsHighSurrogate(label[end-1]) && char.IsLowSurrogate(label[end]))end--;
+        return label.Substring(0,end).TrimEnd()+"…";
+    }
+
+    static bool IsThirdParty(Quota.Group group){
+        return Quota.IsThirdPartyBucket(group.Name,null,null) ||
+               (group.Name??"").IndexOf("openai",StringComparison.OrdinalIgnoreCase)>=0 ||
+               group.Entries.Any(e=>Quota.IsThirdPartyBucket(e.GroupName,e.Id,e.Label) ||
+                   ((e.Id??"")+" "+e.Label).IndexOf("openai",StringComparison.OrdinalIgnoreCase)>=0);
+    }
+
+    internal static int PickInitialGroupIndex(List<Quota.Group> groups,string activeModel,string preferredGroupName=null){
+        if(groups==null || groups.Count<2)return 0;
+        if(!string.IsNullOrWhiteSpace(preferredGroupName)){
+            int preferred=groups.FindIndex(g=>g.Name==preferredGroupName);
+            if(preferred>=0)return preferred;
+        }
+        string model=(activeModel??"").ToLowerInvariant();
+        bool thirdParty=model.Contains("claude") || model.Contains("gpt") || model.Contains("openai");
+        if(!thirdParty && !model.Contains("gemini") && !model.Contains("argon") && QuoteBook.NormalizeModelTag(model)==null)return 0;
+        string target=thirdParty?(model.Contains("claude")?"Claude":"GPT"):"Gemini";
+        int fallback=-1;
+        for(int i=0;i<groups.Count;i++){
+            if(IsThirdParty(groups[i])!=thirdParty)continue;
+            if(ShortGroupTabName(groups[i].Name).Contains(target))return i;
+            if(fallback<0)fallback=i;
+        }
+        return Math.Max(0,fallback);
+    }
+
+    // Keep the original heading/rows pairs and stable bucket indices for card
+    // consumers. StackPanel measures the sum, while the visual order puts the
+    // shared strip first and each optional caption under its own bucket.
+    sealed class GroupPage : StackPanel {
+        internal string GroupName;
+        internal Border Pill;
+        internal UIElement Header;
+        internal readonly List<UIElement> Lines=new List<UIElement>();
+
+        protected override Size ArrangeOverride(Size size){
+            double y=0;
+            if(Header!=null){
+                y=Header.DesiredSize.Height;
+                Header.Arrange(new Rect(0,0,size.Width,y));
+            }
+            foreach(var line in Lines){
+                double h=line.DesiredSize.Height;
+                line.Arrange(new Rect(0,y,size.Width,h));
+                y+=h;
+            }
+            return size;
+        }
+    }
+
+    List<GroupPage> tabGroups;
+    StackPanel tabBar;
+    Action<string> groupSelected;
+    internal int SelectedGroupIndex {get;private set;}
+
+    internal void SelectGroup(int index){
+        if(tabGroups==null)return;
+        index%=tabGroups.Count;
+        if(index<0)index+=tabGroups.Count;
+        var previous=tabGroups[SelectedGroupIndex];
+        if(previous.Header!=null){
+            if(index==SelectedGroupIndex)return;
+            previous.Children.Remove(tabBar);
+            previous.Header=null;
+        }
+        SelectedGroupIndex=index;
+        var current=tabGroups[index];
+        current.Header=tabBar;
+        current.Children.Add(tabBar);
+        foreach(var page in tabGroups){
+            bool active=page==current;
+            page.Visibility=active?Visibility.Visible:Visibility.Collapsed;
+            page.Pill.Background=active?TitleInk:NeutralPillBg;
+            TextElement.SetForeground(page.Pill,active?Brushes.White:InactiveTabInk);
+            TextElement.SetFontWeight(page.Pill,active?FontWeights.Bold:FontWeights.SemiBold);
+        }
+        if(groupSelected!=null)groupSelected(current.GroupName);
+    }
+
+    Border MakeTab(Quota.Group group,int index,int count){
+        bool compact=count>2;
+        var content=new DockPanel{LastChildFill=true,VerticalAlignment=VerticalAlignment.Center};
+        if(group.Entries.Any(e=>IsLow(e.Fraction))){
+            var dot=new Ellipse{Width=4.8,Height=4.8,Fill=LowRing,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(3,0,0,0)};
+            DockPanel.SetDock(dot,Dock.Right);
+            content.Children.Add(dot);
+        }
+        content.Children.Add(new TextBlock{
+            Text=ShortGroupTabName(group.Name),FontSize=compact?10.5:11.5,
+            TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,
+            TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center
+        });
+        var pill=new Border{
+            CornerRadius=new CornerRadius(10),Height=19,Padding=new Thickness(compact?4:8,0,compact?4:8,0),
+            Margin=new Thickness(1.5,0,1.5,0),Cursor=System.Windows.Input.Cursors.Hand,
+            ToolTip=group.Name,Child=content
+        };
+        pill.MouseLeftButtonDown+=(s,e)=>e.Handled=true;
+        pill.MouseLeftButtonUp+=(s,e)=>{e.Handled=true;SelectGroup(index);};
+        return pill;
+    }
+
     internal static BalanceCard Build(List<Quota.Group> groups){
+        return Build(groups,null,null,null);
+    }
+
+    internal static BalanceCard Build(List<Quota.Group> groups,string activeModel,string preferredGroupName=null,Action<string> onGroupSelected=null){
         var list=new BalanceCard();
-        bool multi=groups.Count>1;
+        if(groups==null || groups.Count==0)return list;
+        bool multi=groups.Count>=2;
+        if(multi){
+            list.Background=Brushes.Transparent;
+            list.tabGroups=new List<GroupPage>();
+            list.tabBar=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,0,0,2)};
+            list.PreviewMouseWheel+=(s,e)=>{
+                e.Handled=true;
+                list.SelectGroup(list.SelectedGroupIndex+(e.Delta<0?1:-1));
+            };
+        }
         for(int gi=0;gi<groups.Count;gi++){
             var group=groups[gi];
-            list.Children.Add(new TextBlock{
+            var heading=new TextBlock{
                 Text=string.IsNullOrWhiteSpace(group.Name)?"套餐额度":group.Name,
-                FontFamily=NumberFont,FontWeight=FontWeights.Bold,FontSize=multi?13.5:15.5,
-                LineHeight=multi?15.5:17.5,LineStackingStrategy=LineStackingStrategy.BlockLineHeight,
+                FontFamily=NumberFont,FontWeight=FontWeights.Bold,FontSize=15.5,
+                LineHeight=17.5,LineStackingStrategy=LineStackingStrategy.BlockLineHeight,
                 Foreground=TitleInk,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,
-                Margin=new Thickness(0,gi>0?4:0,0,1)
-            });
-            var rows=new StackPanel();
+                Margin=new Thickness(0,0,0,1)
+            };
+            list.Children.Add(heading);
+            var page=multi?new GroupPage{GroupName=group.Name,Pill=list.MakeTab(group,gi,groups.Count)}:null;
+            if(multi){
+                heading.Visibility=Visibility.Collapsed;
+                System.Windows.Automation.AutomationProperties.SetLabeledBy(page.Pill,heading);
+                list.tabGroups.Add(page);
+                list.tabBar.Children.Add(page.Pill);
+            }
+            StackPanel rows=page??new StackPanel();
+            int bucketIndex=0;
             foreach(var item in group.Entries.Select(e=>new {Entry=e, Cycle=Quota.PeriodOf(e.Window,e.Label,e.Id)}).OrderBy(x=>x.Cycle)){
                 var entry=item.Entry;
                 bool low=IsLow(entry.Fraction);
@@ -707,12 +975,29 @@ internal sealed class BalanceCard : StackPanel {
                     LineHeight=multi?15.5:17,LineStackingStrategy=LineStackingStrategy.BlockLineHeight,
                     TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center
                 });
-                rows.Children.Add(row);
+                if(multi){
+                    rows.Children.Insert(bucketIndex++,row);
+                    page.Lines.Add(row);
+                }else rows.Children.Add(row);
                 DateTimeOffset reset;
+                double metaFont=multi?10.0:10.5,metaLine=multi?12.0:13.0,metaBottom=multi?0.5:1.5;
                 if(Quota.TryReset(entry.RawReset,out reset))
-                    list.AddReset(rows,reset,TextAlignment.Left,"",low,multi?10.0:10.5,multi?12.0:13.0,true,multi?0.5:1.5);
+                    list.AddReset(rows,reset,TextAlignment.Left,"",low,metaFont,metaLine,true,metaBottom);
+                else if(entry.Fraction>=0.9995m && string.IsNullOrWhiteSpace(entry.RawReset) &&
+                        (item.Cycle==Quota.Period.FiveHours || item.Cycle==Quota.Period.Weekly)){
+                    rows.Children.Add(new TextBlock{
+                        Text="满额 · 使用后开始计时",FontSize=metaFont,LineHeight=metaLine,
+                        LineStackingStrategy=LineStackingStrategy.BlockLineHeight,Foreground=MutedInk,
+                        Margin=new Thickness(2,0,2,metaBottom)
+                    });
+                }else continue;
+                if(multi)page.Lines.Add(rows.Children[rows.Children.Count-1]);
             }
             list.Children.Add(rows);
+        }
+        if(multi){
+            list.SelectGroup(PickInitialGroupIndex(groups,activeModel,preferredGroupName));
+            list.groupSelected=onGroupSelected;
         }
         list.UpdateCountdowns(DateTimeOffset.UtcNow);
         return list;

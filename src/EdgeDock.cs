@@ -18,6 +18,15 @@ internal sealed class EdgeDock {
         fraction=Math.Min(1,Math.Max(0,savedFraction));
         return true;
     }
+    internal static Rect UsableClient(Size client,double rightInset) {
+        double inset=rightInset>0?Math.Min(rightInset,Math.Max(0,client.Width-160)):0;
+        return new Rect(0,0,Math.Max(0,client.Width-inset),Math.Max(0,client.Height));
+    }
+    internal static Rect Travel(Rect usableClient,Size mascot) {
+        var travel=Travel(usableClient.Size,mascot);
+        travel.Offset(usableClient.X,usableClient.Y);
+        return travel;
+    }
     internal static Rect Travel(Size client,Size mascot) {
         double dx=Math.Max(0,client.Width-mascot.Width),dy=Math.Max(0,client.Height-mascot.Height);
         double mx=Math.Min(8,dx/2),my=Math.Min(8,dy/2);
@@ -42,6 +51,11 @@ internal sealed class EdgeDock {
             fraction=r.Width==0?0:(p.X-r.Left)/r.Width;
         }
     }
+    // The caller sizes the bubble to fit the usable area, just as for the full client.
+    internal static Point Bubble(Point p,Rect usableClient,Size mascot,Size bubble) {
+        var origin=(Vector)usableClient.TopLeft;
+        return Bubble(p-origin,usableClient.Size,mascot,bubble)+origin;
+    }
     internal static Point Bubble(Point p,Size client,Size mascot,Size bubble) {
         double above=p.Y,below=client.Height-p.Y-mascot.Height;
         double left=p.X,right=client.Width-p.X-mascot.Width;
@@ -54,6 +68,12 @@ internal sealed class EdgeDock {
         double tailOverlap=Math.Min(mascot.Height/4,bubble.Height*32/162);
         double y=above>=bubble.Height || above>=below?p.Y-bubble.Height+tailOverlap:p.Y+mascot.Height;
         return Clamp(new Point(p.X+(mascot.Width-bubble.Width)/2,y),limits);
+    }
+    internal Point PlaceBubble(Point p,Rect usableClient,Size mascot,Size bubble,out BubbleTail tail) {
+        var origin=(Vector)usableClient.TopLeft;
+        var pos=PlaceBubble(p-origin,usableClient.Size,mascot,bubble,out tail)+origin;
+        if(edge==Edge.Top && pos.Y>=p.Y+mascot.Height-0.5)tail=BubbleTail.TopLeft;
+        return pos;
     }
     internal Point PlaceBubble(Point p,Size client,Size mascot,Size bubble,out BubbleTail tail) {
         tail=BubbleTail.Original;

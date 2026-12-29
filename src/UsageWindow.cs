@@ -9,11 +9,17 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 internal sealed class UsageWindow : EditorWindow {
     static readonly Brush SparkBrush=CreateSparkGradient();
 
     readonly string historyPath;
+    readonly AccountSnapshotStore accountStore;
+    readonly DispatcherTimer accountTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(30)};
+    readonly Border accountCard;
+    readonly StackPanel accountRows=new StackPanel();
+    readonly TextBlock accountHint=new TextBlock{FontSize=11,VerticalAlignment=VerticalAlignment.Center};
     readonly TextBlock subtitle=new TextBlock{FontSize=12,Margin=new Thickness(0,2,0,0)};
     readonly Button btnToday,btnWeek,btnAll;
     readonly Button btnTrendWeekly,btnTrend5h;
@@ -56,8 +62,13 @@ internal sealed class UsageWindow : EditorWindow {
         return new Path{Data=g,Fill=SparkBrush,Width=size,Height=size,VerticalAlignment=VerticalAlignment.Center};
     }
 
-    internal UsageWindow(string historyPath,ResourceDictionary theme,bool dark):base(theme,dark){
+    internal UsageWindow(string historyPath,ResourceDictionary theme,bool dark):this(historyPath,theme,dark,null){}
+
+    internal UsageWindow(string historyPath,ResourceDictionary theme,bool dark,string accountSnapshotsPath=null):base(theme,dark){
         this.historyPath=historyPath;
+        if(accountSnapshotsPath==null && !string.IsNullOrEmpty(historyPath))
+            accountSnapshotsPath=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(historyPath),AccountSnapshotStore.FileName);
+        accountStore=new AccountSnapshotStore(accountSnapshotsPath);
         Title="配额消耗账本";
         Width=600;Height=600;MinWidth=520;MinHeight=460;
 
@@ -119,6 +130,11 @@ internal sealed class UsageWindow : EditorWindow {
 
         // Scrollable Content
         var body=new StackPanel{Margin=new Thickness(2,0,10,4)};
+        accountCard=MakeAccountCard();
+        body.Children.Add(accountCard);
+        accountTimer.Tick+=(s,e)=>RefreshAccounts();
+        SourceInitialized+=(s,e)=>accountTimer.Start();
+        Closed+=(s,e)=>accountTimer.Stop();
 
         // 1. KPI Summary Cards
         var kpis=new UniformGrid{Rows=1,Columns=3,Margin=new Thickness(0,0,0,12)};
@@ -205,6 +221,113 @@ internal sealed class UsageWindow : EditorWindow {
         return frame;
     }
 
+    Border MakeAccountCard(){
+        var frame=MakeCardFrame(new Thickness(0,0,0,12));
+        frame.Visibility=Visibility.Collapsed;
+        frame.Padding=new Thickness(14,12,14,6);
+        var stack=new StackPanel();
+        var header=new DockPanel{Margin=new Thickness(0,0,0,4)};
+        ApplyMuted(accountHint);
+        DockPanel.SetDock(accountHint,Dock.Right);
+        header.Children.Add(accountHint);
+        header.Children.Add(new TextBlock{Text="多账号额度快照",FontSize=13.5,FontWeight=FontWeights.SemiBold});
+        stack.Children.Add(header);
+        stack.Children.Add(accountRows);
+        frame.Child=stack;
+        return frame;
+    }
+
+    Border AccountTag(string text,bool current){
+        var label=new TextBlock{Text=text,FontSize=10.5,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis};
+        var pill=new Border{CornerRadius=new CornerRadius(6),Padding=new Thickness(6,1,6,1),
+            HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,5,0),Child=label};
+        if(!SystemParameters.HighContrast){
+            pill.SetResourceReference(Border.BackgroundProperty,current?"EditorSelected":"UsageTrack");
+            label.SetResourceReference(TextBlock.ForegroundProperty,current?"MenuAccent":"MenuMuted");
+        }
+        return pill;
+    }
+
+    UIElement AccountBucket(string name,decimal? fraction,DateTimeOffset? reset,DateTimeOffset now,bool current){
+        var bucket=AccountSnapshotStore.ProjectStatus(fraction,reset,now,current);
+        var line=new DockPanel{Margin=new Thickness(0,1,0,1)};
+        var label=new TextBlock{Text=name,Width=26,FontSize=11.5,VerticalAlignment=VerticalAlignment.Center};
+        ApplyMuted(label);
+        line.Children.Add(label);
+        var value=new TextBlock{Text=bucket.StatusText,FontSize=11.5,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis};
+        Typography.SetNumeralAlignment(value,FontNumeralAlignment.Tabular);
+        if(!bucket.Available)ApplyMuted(value);
+        else{
+            if(!SystemParameters.HighContrast){
+                string ink=reset<=now?"UsageWarnInk":bucket.DisplayFraction<.15m?"UsageSpendInk":
+                    bucket.DisplayFraction<.40m?"UsageWarnInk":"UsageZeroInk";
+                value.SetResourceReference(TextBlock.ForegroundProperty,ink);
+            }
+            line.ToolTip="上次同步剩余 "+RefillMonitor.FormatPercentValue(fraction.Value)+
+                (reset.HasValue?"\n重置时间 "+reset.Value.ToLocalTime().ToString("MM/dd HH:mm",CultureInfo.InvariantCulture):"");
+        }
+        line.Children.Add(value);
+        return line;
+    }
+
+    UIElement MakeAccountRow(AccountSnapshot account,bool current,DateTimeOffset now){
+        var row=new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.2,GridUnitType.Star),MinWidth=180});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+
+        var identity=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,10,0)};
+        identity.ToolTip=account.MaskedEmail+(account.PlanName==null?"":" · "+account.PlanName)+
+            "\n上次同步 "+account.UpdatedUtc.ToLocalTime().ToString("MM/dd HH:mm",CultureInfo.InvariantCulture);
+        identity.Children.Add(new TextBlock{Text=account.MaskedEmail,FontSize=12,FontWeight=FontWeights.SemiBold,
+            TextTrimming=TextTrimming.CharacterEllipsis});
+        if(current || account.PlanName!=null){
+            var tags=new DockPanel{Margin=new Thickness(0,3,0,0)};
+            if(current)tags.Children.Add(AccountTag("当前",true));
+            if(account.PlanName!=null)tags.Children.Add(AccountTag(account.PlanName,false));
+            identity.Children.Add(tags);
+        }
+        row.Children.Add(identity);
+        var buckets=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+        buckets.Children.Add(AccountBucket("5h",account.FiveHourFraction,account.FiveHourResetUtc,now,current));
+        buckets.Children.Add(AccountBucket("周",account.WeeklyFraction,account.WeeklyResetUtc,now,current));
+        Grid.SetColumn(buckets,1);
+        row.Children.Add(buckets);
+
+        var forget=MakeGhostActionButton("×");
+        forget.ToolTip="遗忘";
+        forget.FontSize=16;
+        forget.Width=28;forget.MinHeight=28;forget.Padding=new Thickness(0);
+        forget.VerticalAlignment=VerticalAlignment.Center;
+        AutomationProperties.SetName(forget,"遗忘 "+account.MaskedEmail);
+        forget.Click+=(s,e)=>{
+            if(accountStore.Forget(account.AccountId))RefreshAccounts();
+            else accountHint.Text="遗忘失败，请重试";
+        };
+        Grid.SetColumn(forget,2);
+        row.Children.Add(forget);
+        var frame=new Border{Child=row,Padding=new Thickness(0,7,0,7)};
+        if(accountRows.Children.Count>0){
+            frame.BorderThickness=new Thickness(0,1,0,0);
+            if(!SystemParameters.HighContrast)frame.SetResourceReference(Border.BorderBrushProperty,"MenuSeparator");
+            else frame.BorderBrush=SystemColors.GrayTextBrush;
+        }
+        return frame;
+    }
+
+    void RefreshAccounts(){
+        List<AccountSnapshot> accounts;string active;
+        if(!accountStore.TryLoad(out accounts,out active)){
+            accountHint.Text="暂时无法读取本地快照";
+            return;
+        }
+        accountRows.Children.Clear();
+        accountHint.Text="本地脱敏 · 实时推算";
+        accountCard.Visibility=accounts.Count>0?Visibility.Visible:Visibility.Collapsed;
+        var now=DateTimeOffset.UtcNow;
+        foreach(var account in accounts)accountRows.Children.Add(MakeAccountRow(account,account.AccountId==active,now));
+    }
+
     Border MakeKpiCard(string title,out TextBlock value,out TextBlock sub,Thickness margin){
         var frame=MakeCardFrame(margin);
         var stack=new StackPanel();
@@ -270,6 +393,7 @@ internal sealed class UsageWindow : EditorWindow {
     }
 
     internal void Reload(bool force=true){
+        RefreshAccounts();
         DateTime mtime=DateTime.MinValue;
         long len=-1;
         if(!string.IsNullOrEmpty(historyPath)){

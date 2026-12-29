@@ -236,7 +236,7 @@ class Regression {
         }finally{widget.Dispose();}
     }
     static void TestMcp(string exe){
-        var info=new ProcessStartInfo(exe,"--mcp"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+        var info=new ProcessStartInfo(exe,"--mcp"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=System.Text.Encoding.UTF8};
         using(var p=Process.Start(info)){
             p.StandardInput.WriteLine("{bad json}");
             p.StandardInput.WriteLine("[]");
@@ -669,6 +669,10 @@ class Regression {
     [STAThread] static void Main(string[] args){
         AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges",false);
         TestDock();TestLeftFlip();TestQuota();TestMascotMedia();
+        SidePaneAudit.Run();
+        AlphaSkinAudit.Run();
+        BalanceCardAudit.Run();
+        ReleaseAudit.Run();
         // WPF async event handlers resume on the UI dispatcher.
         System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         TestBubble(false);TestBubble(true);TestStablePortrait();TestMcp(args[0]);TestTurnEvents();TestApprovalControls();TurnAudit.Run();MediaAudit.Run();ApprovalAudit.Run();
@@ -707,6 +711,7 @@ class Regression {
         Check(!dispatched && triedApps.SequenceEqual(new[]{"app.one","app.two"}) && fallbackHits==1,
             "DispatchWithFallback tries every AppId and invokes fallback once on failure");
         LedgerAudit.Run();
+        AccountSnapshotAudit.Run();
         SoulSyncAudit.Run();
         TestQuotaPost(false);TestQuotaPost(true);
         Task.WaitAll(Task.Run(()=>TestSlowBody("200 OK")),Task.Run(()=>TestSlowBody("503 Service Unavailable")));

@@ -1,32 +1,42 @@
+param([switch]$SkipGitCheck)
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'tests/run.ps1')
-$manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'plugin.json') | ConvertFrom-Json
+
+$fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+if (-not ('ReleaseAudit' -as [type])) {
+    $auditRefs = @(
+        (Join-Path $fx 'System.dll'),
+        (Join-Path $fx 'System.Core.dll'),
+        (Join-Path $fx 'System.Web.Extensions.dll'),
+        (Join-Path $fx 'WPF\PresentationCore.dll'),
+        (Join-Path $fx 'WPF\WindowsBase.dll')
+    )
+    $auditSource = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'tests\ReleaseAudit.cs')
+    Add-Type -TypeDefinition $auditSource -ReferencedAssemblies $auditRefs
+}
+
+$manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'plugin.json') | ConvertFrom-Json
 $ver = [string]$manifest.version
-$progText = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'src\Program.cs')
-$menuText = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'src\WidgetMenu.xaml')
-if ($progText -notmatch ('version="' + [regex]::Escape($ver) + '"')) { throw "Version mismatch between plugin.json ($ver) and src/Program.cs" }
-if ($menuText -notmatch ('v' + [regex]::Escape($ver))) { throw "Version mismatch between plugin.json ($ver) and src/WidgetMenu.xaml" }
+[ReleaseAudit]::CheckVersions($PSScriptRoot, $ver)
 
 $assetRoot = Join-Path $PSScriptRoot 'assets'
-$catalog = Get-Content -Raw -Encoding UTF8 (Join-Path $assetRoot 'mascots.json') | ConvertFrom-Json
-$referenced = New-Object System.Collections.Generic.List[string]
-foreach ($slot in @($catalog.default)) {
-    if ($null -eq $slot) { continue }
-    foreach ($k in @('image','clickSound','pressSound','tapSound')) {
-        if ($slot.PSObject.Properties[$k] -and -not [string]::IsNullOrWhiteSpace($slot.$k)) { $referenced.Add([string]$slot.$k) }
-    }
+$files = @('plugin.json','hooks.json','mcp_config.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','CHANGELOG.md','RELEASE.md','HANDOFF.md','scripts/QuotaBuddy.exe','docs/preview.png')
+$assetFiles = Get-ChildItem -File -Recurse -LiteralPath $assetRoot | Where-Object {
+    $_.Extension -notmatch '^\.(tmp|log|bak)$' -and $_.Name -notin @('settings.txt','history.jsonl','alerts.txt','layout.txt','appearance.txt')
 }
-if ($catalog.models) {
-    foreach ($prop in $catalog.models.PSObject.Properties) {
-        $slot = $prop.Value
-        foreach ($k in @('image','clickSound','pressSound','tapSound')) {
-            if ($slot.PSObject.Properties[$k] -and -not [string]::IsNullOrWhiteSpace($slot.$k)) { $referenced.Add([string]$slot.$k) }
-        }
-    }
+$files += $assetFiles | ForEach-Object {
+    'assets/' + $_.FullName.Substring($assetRoot.Length + 1).Replace('\','/')
 }
-foreach ($rel in ($referenced | Select-Object -Unique)) {
-    $full = Join-Path $assetRoot $rel
-    if (-not (Test-Path -LiteralPath $full)) { throw "Missing asset referenced by mascots.json: $rel" }
+
+if (-not $SkipGitCheck -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $trackedList = & git -C $PSScriptRoot ls-files
+    if ($LASTEXITCODE -ne 0) { throw "git ls-files failed ($LASTEXITCODE)" }
+    $tracked = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in $trackedList) { [void]$tracked.Add($t.Replace('\','/')) }
+    $untracked = @($files | Where-Object { -not $tracked.Contains($_) })
+    if ($untracked.Count -gt 0) {
+        throw ('Untracked files would enter release package: ' + ($untracked -join ', '))
+    }
 }
 
 $name = '{0}-{1}-windows-x64.zip' -f $manifest.name,$ver
@@ -37,19 +47,25 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 try {
     $zip = [IO.Compression.ZipFile]::Open($temp,'Create')
     try {
-        $files = @('plugin.json','hooks.json','mcp_config.json','LICENSE','THIRD_PARTY_NOTICES.md','README.md','CHANGELOG.md','RELEASE.md','HANDOFF.md','scripts/QuotaBuddy.exe','docs/preview.png')
-        $assetFiles = Get-ChildItem -File -Recurse -LiteralPath $assetRoot | Where-Object {
-            $_.Extension -notmatch '^\.(tmp|log|bak)$' -and $_.Name -notin @('settings.txt','history.jsonl','alerts.txt','layout.txt','appearance.txt')
-        }
-        $files += $assetFiles | ForEach-Object {
-            'assets/'+$_.FullName.Substring($assetRoot.Length+1).Replace('\','/')
-        }
         foreach ($entry in $files) {
             $fullPath = Join-Path $PSScriptRoot $entry
             if (-not (Test-Path -LiteralPath $fullPath)) { throw "Missing package entry: $entry" }
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$fullPath,$entry)
         }
     } finally { $zip.Dispose() }
+
+    $verifyZip = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+        $audit = New-Object ReleaseAudit
+        foreach ($zipEntry in $verifyZip.Entries) {
+            $stream = $zipEntry.Open()
+            try {
+                $audit.CheckEntry($zipEntry.FullName, $zipEntry.Length, $stream)
+            } finally { $stream.Dispose() }
+        }
+        $audit.CheckMatrix()
+    } finally { $verifyZip.Dispose() }
+
     Copy-Item -LiteralPath $temp -Destination $target -Force
     $digest = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($target+'.sha256',"$digest  $name"+[Environment]::NewLine)
