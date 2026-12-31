@@ -4,7 +4,7 @@
 
 一只住在 Google Antigravity 桌面窗口边缘的原生 WPF 猫猫挂件。保留低延迟零外部依赖的 Windows 原生 `WS_CHILD` 子窗口架构，支持 **右侧侧边栏智能避让与边缘半身探头（Mini Peek）**、**像素级透明边缘点击穿透**、**本地双帧静态 PNG 皮肤免编译热加载**、**多账号纯本地脱敏配额快照看板**、**多模型胶囊页签气泡与中文标点禁则断行（CJK Kinsoku）**，以及 **Gemini Neon / Helium / Carbon / Hydrogen / Orchestrator** 随模型自动换装与 `agy-soul` 人格卡联动、炫彩盲盒 **Roll**、三段式戳猫／点气泡互动、多窗口并行任务一键切窗、提前重置每周额度金色报喜卡、活人感微动画与 **「！？区区？！」区形态（Beta）** 四壁贴墙巡逻。
 
-> 本项目为非官方开源社区扩展，源码采用 MIT 协议；部分第三方参考立绘与衍生爬行精灵表排除于 MIT 商业再分发范围，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+> 本项目为非官方社区扩展，源代码遵循 MIT 协议并在本项目原创部分附带 **No Claude 排他条款**（参考 `MITNC-1.0`，见 [LICENSE](LICENSE)）；部分第三方参考立绘与衍生爬行精灵表排除于 MIT 商业再分发范围，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ![Hakimi Plugin 预览图](docs/preview.png)
 
@@ -95,5 +95,5 @@ agy plugin validate --strict .
 ## 开源协议与致谢
 
 - 完整版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
-- 源代码采用 [MIT License](LICENSE)。
+- 源代码采用 [MIT License + No Claude Exclusion Addendum](LICENSE)（上游既有 MIT 授权不撤销，本项目原创增量部分明确排除 Anthropic / Claude / ClaudeBot 与 TDM 数据挖掘）。
 - 第三方素材边界、版权排除说明及致谢名单见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
