@@ -686,7 +686,7 @@ class Regression {
         string errFile=Path.Combine(errDir,"error.log");
         string prevLog=ErrorLog.CurrentPath;
         try{
-            ErrorLog.Configure(errFile,"1.3.0");
+            ErrorLog.Configure(errFile,"1.3.1");
             string profile=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             string scrubbed=ErrorLog.Sanitize("Authorization: Bearer secret123 csrf_token=abc path="+profile+@"\secret");
             Check(!scrubbed.Contains("secret123") && !scrubbed.Contains("abc") && (string.IsNullOrEmpty(profile) || !scrubbed.Contains(profile)),
@@ -698,7 +698,7 @@ class Regression {
             string logText=File.ReadAllText(errFile);
             Check(logText.Contains("(+1 repeated)"),"ErrorLog throttles identical errors within cooldown and reports repeat count");
         }finally{
-            ErrorLog.Configure(prevLog,"1.3.0");
+            ErrorLog.Configure(prevLog,"1.3.1");
             if(Directory.Exists(errDir))Directory.Delete(errDir,true);
         }
         // Verify DesktopAlert.DispatchWithFallback retries next AppId on async Failed and fires fallback once when all fail.

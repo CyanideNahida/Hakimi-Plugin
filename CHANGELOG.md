@@ -2,6 +2,26 @@
 
 本文件记录 **Hakimi Plugin**（`hakimi-plugin`）在 GitHub 公开后的版本变更，时间均采用 24 小时制（UTC+8）。
 
+## [v1.3.1] - 2027-01-02 22:18
+
+### 修复与加固（全仓红队审计）
+- **Toast 通知免打扰静默降级（`src/DesktopAlert.cs`、`src/ErrorLog.cs`）**：
+  - 新增 `ToastErrorKind` 与 `ClassifyToastError` 识别 `0x803E0111`（通知已禁用/专注助手）与 `0x803E0105`（通知平台不可用）；发通知前预检 `notifier.Setting != NotificationSetting.Enabled`，跳过无效 `FallbackAppId` 重试并停止 `ToastFailed` 刷屏，改为单次 `ToastSuppressed`（30 分钟冷却且恢复正常后自动复位），并用 `Interlocked.Exchange` 守卫并发失败回调。
+- **跨屏混合 DPI 与高分弹窗适配（`src/Widget.cs`、`src/EditorWindow.cs`、`src/SettingsWindow.cs`、`src/SoundEditor.cs`、`src/UsageWindow.cs`、`src/QuoteEditor.cs`）**：
+  - `WndProcHook` 拦截 `WM_DPICHANGED (0x02E0)` 与 `WM_DPICHANGED_AFTERPARENT (0x02E3)`，配合 `GetDpiForWindow` 漂移检测自动重挂 `WS_CHILD` 子窗，`WM_NCHITTEST` 优先使用实时 `TransformToDevice`；
+  - 弹窗统一改用宿主所在显示器 `rcWork` 钳位与手动居中（兼容负坐标副屏与 150%/175% DPI），`SoundEditor` 音频槽位包入可滚动 `ScrollViewer` 避免小屏裁切底部保存按钮。
+- **性能、单调时钟、锁屏唤醒与多窗口稳健性**：
+  - `Widget.UpdateBadgeContent` 改用静态冻结画刷与状态记忆消除 220ms 高频分配，并修复区形态工作中角标被立即隐藏的逻辑缺陷；
+  - `Widget` 8 路轮询、`Quota` 与 `TurnUsage` 缓存 TTL 切换为单调 `Stopwatch`，`ErrorLog`、`RefillMonitor` 与 `BalanceCard` 补齐系统时钟回拨保护；
+  - 监听 `PowerModes.Suspend` / `SessionLock` 挂起 60FPS 巡逻与 UIA 扫描，唤醒时自动失效旧缓存并由 `RefillMonitor.OnSystemResume` 续探已过期耗尽额度池；
+  - `ModelSelectorEvents.Watch` 将 `root`/`handler` 清理移入 `finally` 防解绑异常永久卡死；`Program.Main` 补全 `DispatcherUnhandledException` 与 `AppDomain.UnhandledException` 兜底；`Widget.ReadBalance` 增加空值保护；多窗口切焦点不再误关已打开的设置/统计/音效窗口，并补齐 `CheckRefillProbe` 与 MCP `get_quota_summary` 的 `ShowAllModels` 竞态校验；
+  - 清理 `peekRetractTimer`、实现幂等 `Dispose()`、`Place()` 按侧栏避让后有效宽度限缩缩放并为独立迷你胶囊预留净空、自定义皮肤目录指纹去重。
+
+### 测试
+- 新增 `tests/HardeningAudit.cs` 覆盖上述全部 P0/P1/P2 修复并接入 `tests/Regression.cs`，全套 16 项审计与核心回归零警告通过。
+
+---
+
 ## [v1.3.0] - 2026-12-29 18:52
 
 ### 新增

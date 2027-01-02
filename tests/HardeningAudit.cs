@@ -77,7 +77,7 @@ internal static class HardeningAudit {
         string prevLog=ErrorLog.CurrentPath;
         var prevClock=DesktopAlert.UtcNowProvider;
         try{
-            ErrorLog.Configure(logFile,"1.3.0");
+            ErrorLog.Configure(logFile,"1.3.1");
             DesktopAlert.ResetToastSuppressionForTest();
             var fakeNow=new DateTime(2031,6,1,12,0,0,DateTimeKind.Utc);
             DesktopAlert.UtcNowProvider=()=>fakeNow;
@@ -125,7 +125,7 @@ internal static class HardeningAudit {
         }finally{
             DesktopAlert.UtcNowProvider=prevClock;
             DesktopAlert.ResetToastSuppressionForTest();
-            ErrorLog.Configure(prevLog,"1.3.0");
+            ErrorLog.Configure(prevLog,"1.3.1");
             if(Directory.Exists(dir))Directory.Delete(dir,true);
         }
     }
@@ -307,6 +307,7 @@ internal static class HardeningAudit {
         using(var widget=new Widget(null,w=>new Quota.Balance{Error="test"})){
             var type=typeof(Widget);
             ((DispatcherTimer)type.GetField("tick",Private).GetValue(widget)).Stop();
+            type.GetField("nextDiscovery",Private).SetValue(widget,TimeSpan.MaxValue);
             var completedNull=Task.FromResult<Quota.Balance>(null);
             type.GetField("inFlight",Private).SetValue(widget,completedNull);
             type.GetField("queryHost",Private).SetValue(widget,IntPtr.Zero);
@@ -347,7 +348,7 @@ internal static class HardeningAudit {
         string logFile=Path.Combine(logDir,"error.log");
         string prevLog=ErrorLog.CurrentPath;
         try{
-            ErrorLog.Configure(logFile,"1.3.0");
+            ErrorLog.Configure(logFile,"1.3.1");
             var events=new ModelSelectorEvents();
             int addCalls=0,removeCalls=0;
             events.TestFromHandle=hwnd=>AutomationElement.RootElement;
@@ -365,7 +366,7 @@ internal static class HardeningAudit {
             Check(File.Exists(logFile) && File.ReadAllText(logFile).Contains("[ModelSelectorEvents.Unwatch]"),
                 "unexpected ModelSelectorEvents unwatch exception must be logged via ErrorLog");
         }finally{
-            ErrorLog.Configure(prevLog,"1.3.0");
+            ErrorLog.Configure(prevLog,"1.3.1");
             if(Directory.Exists(logDir))Directory.Delete(logDir,true);
         }
 

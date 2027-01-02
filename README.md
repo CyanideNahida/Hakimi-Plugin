@@ -1,6 +1,6 @@
 # Hakimi Plugin
 
-**Antigravity 哈基米桌面猫猫挂件** · Windows x64 (`v1.3.0`)
+**Antigravity 哈基米桌面猫猫挂件** · Windows x64 (`v1.3.1`)
 
 一只住在 Google Antigravity 桌面窗口边缘的原生 WPF 猫猫挂件。保留低延迟零外部依赖的 Windows 原生 `WS_CHILD` 子窗口架构，支持 **右侧侧边栏智能避让与边缘半身探头（Mini Peek）**、**像素级透明边缘点击穿透**、**本地双帧静态 PNG 皮肤免编译热加载**、**多账号纯本地脱敏配额快照看板**、**多模型胶囊页签气泡与中文标点禁则断行（CJK Kinsoku）**，以及 **Gemini Neon / Helium / Carbon / Hydrogen / Orchestrator** 随模型自动换装与 `agy-soul` 人格卡联动、炫彩盲盒 **Roll**、三段式戳猫／点气泡互动、多窗口并行任务一键切窗、提前重置每周额度金色报喜卡、活人感微动画与 **「！？区区？！」区形态（Beta）** 四壁贴墙巡逻。
 
