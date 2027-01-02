@@ -118,15 +118,64 @@ internal sealed class RefillMonitor {
         }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}
     }
 
+    void ClampClockJumpLocked(DateTimeOffset now){
+        bool jumpedBack=lastObserveUtc!=DateTimeOffset.MinValue && now<lastObserveUtc;
+        if(jumpedBack){
+            lastObserveUtc=now;
+            weeklyFailureCount=0;
+        }
+        if(nextWeeklyCheckUtc!=DateTimeOffset.MinValue && (jumpedBack || nextWeeklyCheckUtc-now>WeeklyPatrolInterval)){
+            nextWeeklyCheckUtc=now.Add(WeeklyPatrolInterval);
+        }
+        if(jumpedBack){
+            bool dirty=false;
+            var maxBackoff=TimeSpan.FromSeconds(ProbeBackoffSeconds[ProbeBackoffSeconds.Length-1]);
+            foreach(var item in buckets.Values){
+                DateTimeOffset reset,due;
+                if(!item.Depleted || string.IsNullOrEmpty(item.ResetUtc) || !Quota.TryReset(item.ResetUtc,out reset))continue;
+                if(reset<=now && !string.IsNullOrEmpty(item.NextProbeUtc) && Quota.TryReset(item.NextProbeUtc,out due) && due-now>maxBackoff){
+                    item.NextProbeUtc=now.AddSeconds(ProbeBackoffSeconds[0]).ToUniversalTime().ToString("o",CultureInfo.InvariantCulture);
+                    dirty=true;
+                }
+            }
+            if(dirty)RefreshNextProbeLocked();
+        }
+    }
+
+    internal void OnSystemResume(DateTimeOffset now){
+        lock(sync){
+            EnsureLoaded();
+            ClampClockJumpLocked(now);
+            bool dirty=false;
+            string probeIso=now.AddSeconds(ProbeBackoffSeconds[0]).ToUniversalTime().ToString("o",CultureInfo.InvariantCulture);
+            foreach(var item in buckets.Values){
+                if(!item.Depleted)continue;
+                DateTimeOffset reset;
+                if(string.IsNullOrEmpty(item.ResetUtc) || !Quota.TryReset(item.ResetUtc,out reset))continue;
+                if(reset<=now && string.IsNullOrEmpty(item.NextProbeUtc)){
+                    item.NextProbeUtc=probeIso;
+                    item.ProbeCount=0;
+                    dirty=true;
+                }
+            }
+            if(dirty){
+                RefreshNextProbeLocked();
+                SaveLocked();
+            }
+        }
+    }
+
     internal List<RefillEvent> Observe(List<Quota.Group> groups,DateTimeOffset now){
         var events=new List<RefillEvent>();
         if(groups==null || groups.Count==0)return events;
         lock(sync){
             EnsureLoaded();
-            if(now>lastObserveUtc)lastObserveUtc=now;
+            ClampClockJumpLocked(now);
+            lastObserveUtc=now;
             weeklyFailureCount=0;
             var nextPatrol=now.Add(WeeklyPatrolInterval);
-            if(nextPatrol>nextWeeklyCheckUtc)nextWeeklyCheckUtc=nextPatrol;
+            if(nextWeeklyCheckUtc==DateTimeOffset.MinValue || nextPatrol>nextWeeklyCheckUtc || nextWeeklyCheckUtc-now>WeeklyPatrolInterval)
+                nextWeeklyCheckUtc=nextPatrol;
             bool dirty=false;
             foreach(var group in groups){
                 if(group==null || group.Entries==null)continue;
@@ -237,6 +286,7 @@ internal sealed class RefillMonitor {
     internal bool ShouldProbe(DateTimeOffset now,bool includeAllModels=true){
         lock(sync){
             EnsureLoaded();
+            ClampClockJumpLocked(now);
             var next=includeAllModels?cachedNextProbeAll:cachedNextProbeGemini;
             return next.HasValue && now>=next.Value;
         }
@@ -266,6 +316,7 @@ internal sealed class RefillMonitor {
     internal bool ShouldProbeWeeklyReset(DateTimeOffset now,bool includeAllModels=true){
         lock(sync){
             EnsureLoaded();
+            ClampClockJumpLocked(now);
             bool hasWeekly=includeAllModels?hasDepletedWeeklyAll:hasDepletedWeeklyGemini;
             if(!hasWeekly)return false;
             return nextWeeklyCheckUtc==DateTimeOffset.MinValue || now>=nextWeeklyCheckUtc;
@@ -274,14 +325,16 @@ internal sealed class RefillMonitor {
 
     internal void MarkWeeklyProbeStarted(DateTimeOffset now){
         lock(sync){
+            ClampClockJumpLocked(now);
             var next=now.Add(WeeklyPatrolInterval);
-            if(next>nextWeeklyCheckUtc)nextWeeklyCheckUtc=next;
+            if(next>nextWeeklyCheckUtc || nextWeeklyCheckUtc-now>WeeklyPatrolInterval)nextWeeklyCheckUtc=next;
         }
     }
 
     internal void MarkWeeklyProbeFailed(DateTimeOffset startedAt,DateTimeOffset now){
         lock(sync){
-            if(lastObserveUtc>=startedAt)return;
+            ClampClockJumpLocked(now);
+            if(lastObserveUtc>=startedAt && now>=startedAt)return;
             if(weeklyFailureCount<WeeklyFailureBackoffSeconds.Length){
                 nextWeeklyCheckUtc=now.AddSeconds(WeeklyFailureBackoffSeconds[weeklyFailureCount]);
                 weeklyFailureCount++;

@@ -679,6 +679,7 @@ class Regression {
         BubbleIdleAudit.Run();QuoteAudit.Run();SoundAudit.Run();
         BackgroundHostAudit.Run();
         CompanionAudit.Run();
+        HardeningAudit.Run();
         Check(EditorWindow.NeedsWin10TitleBarRepaint(19045) && !EditorWindow.NeedsWin10TitleBarRepaint(22631),"Win10 title bar repaint applies strictly below build 22000");
         // Verify ErrorLog redaction, repeat cooldown, and rotation.
         string errDir=Path.Combine(Path.GetTempPath(),"qb-errlog-"+Guid.NewGuid().ToString("N"));

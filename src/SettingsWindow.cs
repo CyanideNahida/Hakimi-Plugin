@@ -21,7 +21,7 @@ internal sealed class SettingsWindow : EditorWindow {
         this.onTestToast=onTestToast;
         Title="挂件设置";
         Width=472;MinWidth=400;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.CanMinimize;
-        MaxHeight=Math.Max(540,SystemParameters.WorkArea.Height-40);
+        ApplyDefaultWorkAreaClamp();
 
         var root=new DockPanel{Margin=new Thickness(18,14,18,16)};
         var cards=new StackPanel();

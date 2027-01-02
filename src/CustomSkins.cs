@@ -168,23 +168,53 @@ internal static class CustomSkins {
         return true;
     }
 
+    static T Freeze<T>(T obj) where T : Freezable { obj.Freeze(); return obj; }
+    static readonly SolidColorBrush AvatarBg=Freeze(new SolidColorBrush(Color.FromRgb(0xE6,0xF1,0xFF)));
+    static readonly Pen AvatarRing=Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromRgb(0x5A,0xA9,0xFF))),1.3));
+    static readonly EllipseGeometry AvatarClip=Freeze(new EllipseGeometry(new Point(9,9),7.8,7.8));
+
+    internal static string ComputeFingerprint(string skinsDir){
+        if(string.IsNullOrWhiteSpace(skinsDir) || !Directory.Exists(skinsDir))return "";
+        try{
+            var root=new DirectoryInfo(skinsDir);
+            if((root.Attributes&FileAttributes.ReparsePoint)!=0)return "reparse";
+            var entries=new List<string>();
+            entries.Add("R|"+root.FullName);
+            foreach(var file in root.GetFiles("*.png")){
+                if(!file.Extension.Equals(".png",StringComparison.OrdinalIgnoreCase))continue;
+                entries.Add("F|"+file.Name+"|"+file.Length+"|"+file.LastWriteTimeUtc.Ticks+"|"+file.CreationTimeUtc.Ticks+"|"+(int)file.Attributes);
+            }
+            foreach(var dir in root.GetDirectories()){
+                if((dir.Attributes&FileAttributes.ReparsePoint)!=0)continue;
+                entries.Add("D|"+dir.Name+"|"+dir.LastWriteTimeUtc.Ticks);
+                foreach(string candidate in new[]{"idle.png",dir.Name+".png","pressed.png",dir.Name+".pressed.png"}){
+                    string full=Path.Combine(dir.FullName,candidate);
+                    if(!File.Exists(full))continue;
+                    var fi=new FileInfo(full);
+                    entries.Add("S|"+dir.Name+"/"+fi.Name+"|"+fi.Length+"|"+fi.LastWriteTimeUtc.Ticks+"|"+fi.CreationTimeUtc.Ticks+"|"+(int)fi.Attributes);
+                }
+            }
+            entries.Sort(StringComparer.Ordinal);
+            return string.Join("\n",entries);
+        }catch(IOException){return Guid.NewGuid().ToString("N");}
+        catch(UnauthorizedAccessException){return Guid.NewGuid().ToString("N");}
+    }
+
     internal static BitmapSource BuildMenuAvatar(BitmapSource idle){
         const double radius=8.2;
         var center=new Point(9,9);
         var visual=new DrawingVisual();
         RenderOptions.SetBitmapScalingMode(visual,BitmapScalingMode.HighQuality);
         using(var dc=visual.RenderOpen()){
-            var background=new SolidColorBrush(Color.FromRgb(0xE6,0xF1,0xFF));
-            var ring=new Pen(new SolidColorBrush(Color.FromRgb(0x5A,0xA9,0xFF)),1.3);
-            dc.DrawEllipse(background,null,center,radius,radius);
+            dc.DrawEllipse(AvatarBg,null,center,radius,radius);
             if(idle!=null){
-                dc.PushClip(new EllipseGeometry(center,radius-0.4,radius-0.4));
+                dc.PushClip(AvatarClip);
                 double scale=2*radius/Math.Min(idle.PixelWidth,idle.PixelHeight);
                 double w=idle.PixelWidth*scale,h=idle.PixelHeight*scale;
                 dc.DrawImage(idle,new Rect(center.X-w/2,center.Y-h/2,w,h));
                 dc.Pop();
             }
-            dc.DrawEllipse(null,ring,center,radius,radius);
+            dc.DrawEllipse(null,AvatarRing,center,radius,radius);
         }
         var avatar=new RenderTargetBitmap(36,36,192,192,PixelFormats.Pbgra32);
         avatar.Render(visual);

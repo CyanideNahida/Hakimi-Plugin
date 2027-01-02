@@ -53,7 +53,7 @@ internal static class CompanionAudit {
         var window=(SettingsWindow)typeof(Widget).GetField("settingsWindow",Private).GetValue(widget);
         try{
             var scroll=((DockPanel)window.Content).Children.OfType<ScrollViewer>().Single();
-            Check(window.MaxHeight==Math.Max(540,SystemParameters.WorkArea.Height-40) &&
+            Check(Math.Abs(window.MaxHeight-EditorWindow.ComputeMaxDialogHeight(SystemParameters.WorkArea.Height))<0.01 &&
                   scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto && scroll.HorizontalScrollBarVisibility==ScrollBarVisibility.Disabled,
                   "Settings scroll inside the available workspace");
             Func<string,CheckBox> toggle=name=>(CheckBox)typeof(SettingsWindow).GetField(name,Private).GetValue(window);
@@ -554,7 +554,7 @@ internal static class CompanionAudit {
                         var check=type.GetMethod("CheckActivity",Private);
                         if(background){
                             type.GetField("nextDiscovery",Private).SetValue(widget,TimeSpan.MaxValue);
-                            type.GetField("nextActiveCheck",Private).SetValue(widget,DateTime.MaxValue);
+                            type.GetField("nextActiveCheck",Private).SetValue(widget,TimeSpan.MaxValue);
                             ((System.Threading.EventWaitHandle)type.GetField("balanceChanged",Private).GetValue(widget)).Set();
                             widget.FollowWindow(IntPtr.Zero);
                             WaitUntil(()=>!(bool)type.GetField("checkingActive",Private).GetValue(widget),2000);
@@ -581,7 +581,7 @@ internal static class CompanionAudit {
                         TurnUsage.Record(turns,next,true,true,capture);
                         widget.SetAgentWorking(false);
                         Check((bool)type.GetField("turnCompletePending",Private).GetValue(widget),"New work rearms the idle fallback");
-                        type.GetField("nextCheck",Private).SetValue(widget,DateTime.MinValue);
+                        type.GetField("nextCheck",Private).SetValue(widget,TimeSpan.Zero);
                         check.Invoke(widget,null);
                         Check(!(bool)type.GetField("turnCompletePending",Private).GetValue(widget) &&
                             chimes.Count==2 && toasts.Count==2,"A replacement notice supersedes an already scheduled idle fallback");

@@ -221,18 +221,20 @@ internal static class TurnUsage {
         if(EventWaitHandle.TryOpenExisting(BalanceChangedName,out signal))using(signal)signal.Set();
     }
     static readonly object ServerPidLock=new object();
+    static readonly Stopwatch ServerPidClock=Stopwatch.StartNew();
     static int cachedServerPid;
-    static DateTime cachedServerPidAt;
+    static TimeSpan cachedServerPidAt;
+    static bool hasCachedServerPid;
     static int CurrentServerPid(bool allowCache){
         if(allowCache){
             lock(ServerPidLock){
-                if(DateTime.UtcNow-cachedServerPidAt<TimeSpan.FromSeconds(15))return cachedServerPid;
+                if(hasCachedServerPid && ServerPidClock.Elapsed-cachedServerPidAt<TimeSpan.FromSeconds(15))return cachedServerPid;
             }
         }
         int pid=0;
         try{using(var self=Process.GetCurrentProcess())pid=Quota.FindActiveServerPid(self.SessionId);}
         catch(Exception){pid=0;}
-        lock(ServerPidLock){cachedServerPid=pid;cachedServerPidAt=DateTime.UtcNow;}
+        lock(ServerPidLock){cachedServerPid=pid;cachedServerPidAt=ServerPidClock.Elapsed;hasCachedServerPid=true;}
         return pid;
     }
     internal static bool IsTurnActive(Turn turn,DateTime fileLastWriteUtc,DateTime nowUtc,int currentServerPid){

@@ -127,13 +127,17 @@ internal static class SoundAudit {
                 var cat=(Button)((Canvas)widget.Child).Children[0];
                 var item=cat.ContextMenu.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"自定义音效"));
                 Action open=()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-                Func<StackPanel> panel=()=> (StackPanel)((SoundEditor)typeof(Widget).GetField("soundEditor",flags).GetValue(widget)).Content;
+                Func<DockPanel> rootPanel=()=> (DockPanel)((SoundEditor)typeof(Widget).GetField("soundEditor",flags).GetValue(widget)).Content;
+                Func<StackPanel> cardsPanel=()=> (StackPanel)rootPanel().Children.OfType<ScrollViewer>().Single().Content;
                 open();
-                var rows=panel().Children.OfType<Border>().ToArray();
+                var scroll=rootPanel().Children.OfType<ScrollViewer>().Single();
+                Check(scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto && scroll.HorizontalScrollBarVisibility==ScrollBarVisibility.Disabled,
+                    "SoundEditor wraps slots and volume card in a vertical ScrollViewer");
+                var rows=cardsPanel().Children.OfType<Border>().ToArray();
                 var select=(DockPanel)((StackPanel)rows[0].Child).Children[1];
                 var clear=select.Children.OfType<Button>().First(b=>Equals(b.Content,"清空"));
                 clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Action<string> action=label=>panel().Children.OfType<DockPanel>().Single().Children.OfType<Button>().Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Action<string> action=label=>rootPanel().Children.OfType<DockPanel>().Single().Children.OfType<Button>().Single(b=>Equals(b.Content,label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 action("保存自定义");settings.Load();played.Clear();
                 pointer.Down(800);pointer.Up(810,false);
                 Check(settings.Enabled && played.Count==0,"Save two empty slots for full silence");

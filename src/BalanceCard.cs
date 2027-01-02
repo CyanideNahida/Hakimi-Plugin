@@ -155,7 +155,8 @@ internal sealed class BalanceCard : StackPanel {
     }
 
     internal void UpdateCountdowns(DateTimeOffset now){
-        if(countdowns.Count==0 || now<nextUpdate)return;
+        if(countdowns.Count==0)return;
+        if(now<nextUpdate && nextUpdate-now<=TimeSpan.FromSeconds(2))return;
         nextUpdate=now.AddSeconds(1);
         foreach(var item in countdowns){
             var text=item.Prefix+(item.CompactClock?RemainingCompactWithClock(item.Reset,now):RemainingWithClock(item.Reset,now));

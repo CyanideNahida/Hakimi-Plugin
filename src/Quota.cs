@@ -32,9 +32,11 @@ internal static class Quota {
         internal Guid RootConversationId;
     }
     static readonly object EndpointCacheLock=new object();
+    static readonly Stopwatch EndpointCacheClock=Stopwatch.StartNew();
     static int cachedSession=-1,cachedPort,cachedServerPid;
     static string cachedAuth;
-    static DateTime cachedAtUtc;
+    static TimeSpan cachedAtElapsed;
+    static bool hasCachedEndpoint;
     const uint ProcessQueryLimitedInformation=0x1000;
     const int ErrorAccessDenied=5,ErrorInsufficientBuffer=122;
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
@@ -487,8 +489,8 @@ internal static class Quota {
         port=0;server=0;auth=null;fromCache=false;
         if(allowCache){
             lock(EndpointCacheLock){
-                if(cachedSession==session && cachedPort>0 && !string.IsNullOrEmpty(cachedAuth) &&
-                   DateTime.UtcNow-cachedAtUtc<TimeSpan.FromSeconds(20)){
+                if(hasCachedEndpoint && cachedSession==session && cachedPort>0 && !string.IsNullOrEmpty(cachedAuth) &&
+                   EndpointCacheClock.Elapsed-cachedAtElapsed<TimeSpan.FromSeconds(20)){
                     port=cachedPort;server=cachedServerPid;auth=cachedAuth;fromCache=true;
                     return true;
                 }
@@ -497,12 +499,20 @@ internal static class Quota {
         string expected,error;
         if(!TryFindSessionServer(session,out expected,out port,out server,out auth,out error))return false;
         lock(EndpointCacheLock){
-            cachedSession=session;cachedPort=port;cachedServerPid=server;cachedAuth=auth;cachedAtUtc=DateTime.UtcNow;
+            cachedSession=session;cachedPort=port;cachedServerPid=server;cachedAuth=auth;
+            cachedAtElapsed=EndpointCacheClock.Elapsed;hasCachedEndpoint=true;
         }
         return true;
     }
+    internal static void InvalidateServerCache(){
+        ClearServerCache();
+        lock(AccountCache){AccountCache.Clear();}
+    }
     static void ClearServerCache(){
-        lock(EndpointCacheLock){cachedPort=0;cachedAuth=null;cachedAtUtc=DateTime.MinValue;}
+        lock(EndpointCacheLock){
+            cachedSession=-1;cachedPort=0;cachedServerPid=0;cachedAuth=null;
+            cachedAtElapsed=TimeSpan.Zero;hasCachedEndpoint=false;
+        }
     }
     internal static ConversationInfo QueryConversationInfo(int session,Guid conversationId,int timeout=600){
         for(int attempt=0;attempt<2;attempt++){

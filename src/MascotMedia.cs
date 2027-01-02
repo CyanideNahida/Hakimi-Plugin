@@ -101,6 +101,7 @@ internal sealed class MascotMedia {
     }
     readonly Dictionary<string,CustomSkinInfo> customSkins=new Dictionary<string,CustomSkinInfo>(StringComparer.OrdinalIgnoreCase);
     readonly List<CustomFrames> customCache=new List<CustomFrames>(4);
+    string customSkinsFingerprint;
     internal IReadOnlyList<CustomSkinInfo> CustomSkinList {get;private set;}
     Profile selected;
     string selectedPortraitKey="";
@@ -515,13 +516,18 @@ internal sealed class MascotMedia {
         if(string.IsNullOrWhiteSpace(fileName))return false;
         return AssetPath(Path.Combine("chroma",Path.GetFileName(fileName)),".png")!=null;
     }
-    internal void ReloadCustomSkins(string skinsDir){
+    internal bool ReloadCustomSkins(string skinsDir){
+        string fp=CustomSkins.ComputeFingerprint(skinsDir);
+        if(customSkinsFingerprint!=null && string.Equals(customSkinsFingerprint,fp,StringComparison.Ordinal))
+            return false;
         var skins=CustomSkins.LoadAll(skinsDir);
+        customSkinsFingerprint=fp;
         customCache.Clear();
         customSkins.Clear();
         foreach(var skin in skins)customSkins.Add(skin.Key,skin);
         CustomSkinList=skins.AsReadOnly();
         if(selectedPortraitKey.StartsWith(CustomSkinPrefix,StringComparison.OrdinalIgnoreCase))forcePortraitRefresh=true;
+        return true;
     }
     internal bool HasCustomSkin(string key){
         return key!=null && customSkins.ContainsKey(key);

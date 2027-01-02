@@ -14,6 +14,9 @@ internal sealed class ModelSelectorEvents {
     AutomationElement root;
     AutomationPropertyChangedEventHandler handler;
     int watchVersion;
+    internal Action<AutomationElement,AutomationPropertyChangedEventHandler> TestRemoveHandler { get; set; }
+    internal Func<IntPtr,AutomationElement> TestFromHandle { get; set; }
+    internal Action<AutomationElement,TreeScope,AutomationPropertyChangedEventHandler,AutomationProperty> TestAddHandler { get; set; }
 
     internal static string ModelName(string label){
         if(string.IsNullOrWhiteSpace(label))return null;
@@ -36,13 +39,21 @@ internal sealed class ModelSelectorEvents {
         int myVersion=System.Threading.Interlocked.Increment(ref watchVersion);
         changes=changes.ContinueWith(previous=>{
             if(root!=null){
-                try{Automation.RemoveAutomationPropertyChangedEventHandler(root,handler);}
-                catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}
-                root=null;handler=null;
+                try{
+                    var remover=TestRemoveHandler;
+                    if(remover!=null)remover(root,handler);
+                    else Automation.RemoveAutomationPropertyChangedEventHandler(root,handler);
+                }catch(ElementNotAvailableException){}
+                catch(InvalidOperationException){}
+                catch(ArgumentException){}
+                catch(COMException){}
+                catch(Exception ex){ErrorLog.Write("ModelSelectorEvents.Unwatch",ex);}
+                finally{root=null;handler=null;}
             }
             if(window==IntPtr.Zero || myVersion!=System.Threading.Volatile.Read(ref watchVersion))return;
             try{
-                var target=AutomationElement.FromHandle(window);
+                var fromHandle=TestFromHandle;
+                var target=fromHandle!=null?fromHandle(window):AutomationElement.FromHandle(window);
                 if(target==null || myVersion!=System.Threading.Volatile.Read(ref watchVersion))return;
                 AutomationPropertyChangedEventHandler listener=(sender,e)=>{
                     if(myVersion!=System.Threading.Volatile.Read(ref watchVersion))return;
@@ -57,7 +68,9 @@ internal sealed class ModelSelectorEvents {
                 };
                 // Avoid attaching a CacheRequest to a full-subtree NameProperty listener:
                 // otherwise UIA marshals 3 extra properties across COM for every unrelated DOM text change.
-                Automation.AddAutomationPropertyChangedEventHandler(target,
+                var adder=TestAddHandler;
+                if(adder!=null)adder(target,TreeScope.Descendants,listener,AutomationElement.NameProperty);
+                else Automation.AddAutomationPropertyChangedEventHandler(target,
                     TreeScope.Descendants,listener,AutomationElement.NameProperty);
                 root=target;handler=listener;
             }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(ArgumentException){}catch(COMException){}

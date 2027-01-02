@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Media;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Threading;
@@ -10,6 +11,7 @@ using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
 internal enum ChimeKind { Approval, Refill, Mascot, TurnComplete, Question, WeeklyReset }
+internal enum ToastErrorKind { Unexpected, BlockedBySettings, PlatformUnavailable }
 
 internal sealed class AlertSettings {
     internal static readonly string DefaultPath=Path.Combine(
@@ -188,6 +190,87 @@ internal static class DesktopAlert {
     static readonly object ActiveToastsLock=new object();
     static readonly HashSet<ToastNotification> ActiveToasts=new HashSet<ToastNotification>();
     const int ToastBlockedBySettings=unchecked((int)0x803E0111);
+    const int ToastPlatformUnavailable=unchecked((int)0x803E0105);
+    static readonly object ToastSuppressLock=new object();
+    static readonly TimeSpan ToastSuppressedCooldown=TimeSpan.FromMinutes(30);
+    static bool toastSuppressedLogged,toastSuppressedBySetting;
+    static DateTime toastSuppressedAtUtc=DateTime.MinValue;
+    internal static Func<DateTime> UtcNowProvider=()=>DateTime.UtcNow;
+
+    internal static ToastErrorKind ClassifyToastError(Exception error){
+        for(var cur=error;cur!=null;cur=cur.InnerException){
+            if(cur.HResult==ToastBlockedBySettings)return ToastErrorKind.BlockedBySettings;
+            if(cur.HResult==ToastPlatformUnavailable)return ToastErrorKind.PlatformUnavailable;
+            var agg=cur as AggregateException;
+            if(agg!=null && agg.InnerExceptions!=null){
+                foreach(var inner in agg.InnerExceptions){
+                    var kind=ClassifyToastError(inner);
+                    if(kind!=ToastErrorKind.Unexpected)return kind;
+                }
+                return ToastErrorKind.Unexpected;
+            }
+        }
+        return ToastErrorKind.Unexpected;
+    }
+
+    internal static void ResetToastSuppressionForTest(){
+        lock(ToastSuppressLock){
+            toastSuppressedLogged=false;
+            toastSuppressedBySetting=false;
+            toastSuppressedAtUtc=DateTime.MinValue;
+        }
+    }
+
+    internal static void RecordToastDeliveryHealthy(){
+        lock(ToastSuppressLock){
+            toastSuppressedLogged=false;
+            toastSuppressedBySetting=false;
+            toastSuppressedAtUtc=DateTime.MinValue;
+        }
+    }
+
+    internal static void RecordToastSettingEnabled(){
+        lock(ToastSuppressLock){
+            if(toastSuppressedBySetting){
+                toastSuppressedLogged=false;
+                toastSuppressedBySetting=false;
+                toastSuppressedAtUtc=DateTime.MinValue;
+            }
+        }
+    }
+
+    internal static bool TryLogToastSuppressed(string appId,string reason,bool fromSetting=false){
+        var now=(UtcNowProvider??(()=>DateTime.UtcNow))();
+        bool shouldLog=false;
+        lock(ToastSuppressLock){
+            if(!toastSuppressedLogged){
+                toastSuppressedLogged=true;
+                toastSuppressedBySetting=fromSetting;
+                toastSuppressedAtUtc=now;
+                shouldLog=true;
+            }else{
+                if(!fromSetting)toastSuppressedBySetting=false;
+                var elapsed=now-toastSuppressedAtUtc;
+                if(elapsed<TimeSpan.Zero || elapsed>=ToastSuppressedCooldown){
+                    toastSuppressedAtUtc=now;
+                    toastSuppressedBySetting=fromSetting;
+                    shouldLog=true;
+                }
+            }
+        }
+        if(shouldLog)ErrorLog.WriteAt("DesktopAlert.ToastSuppressed","appId="+(appId??"")+" reason="+(reason??""),null,now,true);
+        return shouldLog;
+    }
+
+    internal static void RecordToastFailure(string appId,Exception error){
+        var kind=ClassifyToastError(error);
+        if(kind!=ToastErrorKind.Unexpected){
+            string hresult=error!=null?string.Format("0x{0:X8}",error.HResult):"none";
+            TryLogToastSuppressed(appId,kind+" ("+hresult+")",false);
+            return;
+        }
+        ErrorLog.Write("DesktopAlert.ToastFailed","appId="+(appId??"")+" error="+error);
+    }
 
     internal static bool DispatchWithFallback(string[] appIds,Func<string,Action,bool> trySend,Action onFallback,bool asyncRetryOnThreadPool=true){
         return DispatchToastWithFallback(appIds,(id,failed)=>trySend(id,()=>failed(null)),onFallback,asyncRetryOnThreadPool);
@@ -208,7 +291,7 @@ internal static class DesktopAlert {
                 // Failed may run before Show returns, or later on a WinRT thread.
                 int state=0; // 0 = in-flight, 1 = accepted, -1 = retry, -2 = blocked
                 Action<Exception> onAsyncFailed=error=>{
-                    bool blocked=error!=null && error.HResult==ToastBlockedBySettings;
+                    bool blocked=ClassifyToastError(error)!=ToastErrorKind.Unexpected;
                     int failure=blocked?-2:-1;
                     int previous=Interlocked.CompareExchange(ref state,failure,0);
                     if(previous!=0 && Interlocked.CompareExchange(ref state,failure,1)!=1)return;
@@ -267,8 +350,31 @@ internal static class DesktopAlert {
 
     static bool ShowToastInternal(string title,string body,string iconPath,bool effectiveSilent,string tag,Action onActivated,Action onFallback){
         EnsureRegistered(iconPath);
-        string xml=BuildToastXml(title,body,iconPath,effectiveSilent);
+        string xml=null;
         return DispatchToastWithFallback(new[]{AppId,FallbackAppId},(appId,onAsyncFailed)=>{
+            ToastNotifier notifier;
+            try{
+                notifier=ToastNotificationManager.CreateToastNotifier(appId);
+            }catch(Exception ex){
+                onAsyncFailed(ex);
+                RecordToastFailure(appId,ex);
+                return false;
+            }
+            NotificationSetting setting;
+            try{
+                setting=notifier.Setting;
+            }catch(Exception ex){
+                onAsyncFailed(ex);
+                RecordToastFailure(appId,ex);
+                return false;
+            }
+            if(setting!=NotificationSetting.Enabled){
+                TryLogToastSuppressed(appId,"setting="+setting,true);
+                onAsyncFailed(new COMException("Notifications disabled: "+setting,ToastBlockedBySettings));
+                return false;
+            }
+            RecordToastSettingEnabled();
+            if(xml==null)xml=BuildToastXml(title,body,iconPath,effectiveSilent);
             var doc=new XmlDocument();
             doc.LoadXml(xml);
             var toast=new ToastNotification(doc);
@@ -281,19 +387,25 @@ internal static class DesktopAlert {
                 if(ActiveToasts.Count>=32)ActiveToasts.Clear();
                 ActiveToasts.Add(toast);
             }
-            toast.Dismissed+=(sender,args)=>release();
+            int handled=0;
+            toast.Dismissed+=(sender,args)=>{
+                release();
+                RecordToastDeliveryHealthy();
+            };
             Action<Exception> failed=error=>{
+                if(Interlocked.Exchange(ref handled,1)!=0)return;
                 release();
                 onAsyncFailed(error);
-                ErrorLog.Write("DesktopAlert.ToastFailed","appId="+appId+" error="+error);
+                RecordToastFailure(appId,error);
             };
             toast.Failed+=(sender,args)=>failed(args.ErrorCode);
             toast.Activated+=(sender,args)=>{
                 release();
+                RecordToastDeliveryHealthy();
                 if(onActivated!=null){try{onActivated();}catch(Exception){}}
             };
             try{
-                ToastNotificationManager.CreateToastNotifier(appId).Show(toast);
+                notifier.Show(toast);
                 return true;
             }catch(Exception ex){failed(ex);return false;}
         },onFallback,true);

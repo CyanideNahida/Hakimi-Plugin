@@ -39,6 +39,7 @@ internal sealed class QuoteEditor : EditorWindow {
         this.assetsDir=assetsDir;
         this.onPreview=onPreview;
         Title="管理自动语录";Width=548;Height=548;MinWidth=480;MinHeight=420;
+        ApplyDefaultWorkAreaClamp();
         var panel=new DockPanel{Margin=new Thickness(18,14,18,16)};
 
         // Top Header (Grid inside StackPanel)

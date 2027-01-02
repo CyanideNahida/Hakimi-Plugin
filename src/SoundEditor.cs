@@ -12,7 +12,7 @@ using Microsoft.Win32;
 internal sealed class SoundEditor : EditorWindow {
     readonly CustomSounds settings;
     readonly CancellationTokenSource closing=new CancellationTokenSource();
-    readonly StackPanel panel=new StackPanel{Margin=new Thickness(18,14,18,16)};
+    readonly DockPanel root=new DockPanel{Margin=new Thickness(18,14,18,16)};
     readonly TextBlock status=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,3,0,0)};
     readonly MediaPlayer previewPlayer=new MediaPlayer();
     readonly Action<int> onVolumeChanged,onVolumeCommit;
@@ -34,28 +34,38 @@ internal sealed class SoundEditor : EditorWindow {
         approval=settings.Approval;
         question=settings.Question;
         Title="自定义音效与语音";Width=472;MinWidth=390;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.CanMinimize;
+        ApplyDefaultWorkAreaClamp();
 
         var header=new StackPanel{Margin=new Thickness(2,0,2,14)};
         header.Children.Add(new TextBlock{Text="音效与语音",FontSize=16,FontWeight=FontWeights.Bold});
         status.Text=(settings.Enabled?"当前已启用自定义配置 · ":"当前使用默认音效 · ")+"只换语音时，按下与松开留空自动保留默认点按声。";
         if(!SystemParameters.HighContrast)status.SetResourceReference(TextBlock.ForegroundProperty,"MenuMuted");
         header.Children.Add(status);
-        panel.Children.Add(header);
+        DockPanel.SetDock(header,Dock.Top);
+        root.Children.Add(header);
 
-        panel.Children.Add(Slot("按下时","默认小黄鸭按下声",press,clip=>press=clip,null,defaultPressWav));
-        panel.Children.Add(Slot("松开时","默认小黄鸭松开声",release,clip=>release=clip,null,defaultReleaseWav));
-        panel.Children.Add(Slot("任务完成语音","默认叮咚提示音",turnComplete,clip=>turnComplete=clip,ChimeKind.TurnComplete,null));
-        panel.Children.Add(Slot("等待审批语音","默认轻柔提醒音",approval,clip=>approval=clip,ChimeKind.Approval,null));
-        panel.Children.Add(Slot("选择题提问语音","默认提问提醒音",question,clip=>question=clip,ChimeKind.Question,null));
-        panel.Children.Add(BuildVolumeCard());
-
-        var actions=new DockPanel{LastChildFill=false,Margin=new Thickness(0,6,0,0)};
+        var actions=new DockPanel{LastChildFill=false,Margin=new Thickness(0,12,0,0)};
         var save=MakeButton("保存自定义","QuoteAdd",new Thickness(16,6,16,6));
         var reset=MakeButton("恢复默认","GhostButton",new Thickness(4,6,10,6));
         DockPanel.SetDock(save,Dock.Right);actions.Children.Add(save);actions.Children.Add(reset);
         save.Click+=async(s,e)=>await Commit(true);
         reset.Click+=async(s,e)=>await Commit(false);
-        panel.Children.Add(actions);Content=panel;
+        DockPanel.SetDock(actions,Dock.Bottom);
+        root.Children.Add(actions);
+
+        var cards=new StackPanel();
+        cards.Children.Add(Slot("按下时","默认小黄鸭按下声",press,clip=>press=clip,null,defaultPressWav));
+        cards.Children.Add(Slot("松开时","默认小黄鸭松开声",release,clip=>release=clip,null,defaultReleaseWav));
+        cards.Children.Add(Slot("任务完成语音","默认叮咚提示音",turnComplete,clip=>turnComplete=clip,ChimeKind.TurnComplete,null));
+        cards.Children.Add(Slot("等待审批语音","默认轻柔提醒音",approval,clip=>approval=clip,ChimeKind.Approval,null));
+        cards.Children.Add(Slot("选择题提问语音","默认提问提醒音",question,clip=>question=clip,ChimeKind.Question,null));
+        cards.Children.Add(BuildVolumeCard());
+        root.Children.Add(new ScrollViewer{
+            VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+            Content=cards
+        });
+        Content=root;
         previewPlayer.MediaOpened+=(s,e)=>{
             if(closed)return;
             try{previewPlayer.Volume=volumePercent/100.0;previewPlayer.Position=TimeSpan.Zero;previewPlayer.Play();}catch(Exception){}
@@ -233,7 +243,7 @@ internal sealed class SoundEditor : EditorWindow {
     }
     async Task Commit(bool enabled){
         if(closed)return;
-        committing=true;panel.IsEnabled=false;status.Text="正在保存音效…";
+        committing=true;root.IsEnabled=false;status.Text="正在保存音效…";
         try{previewPlayer.Stop();previewPlayer.Close();}catch(Exception){}
         try{
             await settings.SaveAsync(enabled,press,release,turnComplete,approval,question,closing.Token);
@@ -244,7 +254,7 @@ internal sealed class SoundEditor : EditorWindow {
             }
         }finally{
             committing=false;
-            panel.IsEnabled=true;
+            root.IsEnabled=true;
             if(closed)closing.Dispose();
         }
     }

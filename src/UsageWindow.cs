@@ -71,6 +71,7 @@ internal sealed class UsageWindow : EditorWindow {
         accountStore=new AccountSnapshotStore(accountSnapshotsPath);
         Title="配额消耗账本";
         Width=600;Height=600;MinWidth=520;MinHeight=460;
+        ApplyDefaultWorkAreaClamp();
 
         var root=new DockPanel{Margin=new Thickness(18,12,18,16)};
 

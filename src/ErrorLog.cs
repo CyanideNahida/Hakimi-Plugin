@@ -99,7 +99,8 @@ internal static class ErrorLog {
                 if(!bypassCooldown){
                     EntryThrottle t;
                     if(Throttles.TryGetValue(key,out t)){
-                        if(utcNow-t.LastUtc<RepeatCooldown){
+                        var elapsed=utcNow-t.LastUtc;
+                        if(elapsed>=TimeSpan.Zero && elapsed<RepeatCooldown){
                             t.Suppressed++;
                             return;
                         }

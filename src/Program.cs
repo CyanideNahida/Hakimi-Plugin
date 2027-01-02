@@ -20,7 +20,16 @@ internal static class Program {
         }
         if(args.Length!=1 || args[0]!="--mcp") return 2;
         AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges",false);
+        AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>{
+            var ex=e.ExceptionObject as Exception;
+            if(ex!=null)ErrorLog.Write("AppDomain.UnhandledException",ex);
+            else if(e.ExceptionObject!=null)ErrorLog.Write("AppDomain.UnhandledException",Convert.ToString(e.ExceptionObject));
+        };
         var app=new Application();
+        app.DispatcherUnhandledException+=(sender,e)=>{
+            if(e.Exception!=null)ErrorLog.Write("Dispatcher.UnhandledException",e.Exception);
+            e.Handled=true;
+        };
         app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
         var widget=new Widget();
         var input=new Thread(()=>Serve(app,widget));
@@ -134,14 +143,17 @@ internal static class Program {
     static Quota.Balance ReadSessionBalance(Widget widget,bool? includeAllOverride) {
         var balance=new Quota.Balance();
         try{
-            bool includeAll=includeAllOverride.HasValue?includeAllOverride.Value:AlertSettings.Load(AlertSettings.DefaultPath).ShowAllModels;
+            var settings=AlertSettings.Load(AlertSettings.DefaultPath);
+            bool includeAll=includeAllOverride.HasValue?includeAllOverride.Value:settings.ShowAllModels;
             int session;
             using(var self=Process.GetCurrentProcess())session=self.SessionId;
             balance.Error=Quota.ReadForSession(session,8000,(json,serverPid)=>{
                 balance.Groups=Quota.Groups(json,includeAll);
                 return balance.Groups.Count==0?"服务未返回可显示的套餐额度。":null;
             });
-            if(balance.Error==null && balance.Groups!=null && widget!=null)widget.ObserveQuota(balance.Groups);
+            if(balance.Error==null && balance.Groups!=null && widget!=null &&
+               (!includeAllOverride.HasValue || includeAllOverride.Value==settings.ShowAllModels))
+                widget.ObserveQuota(balance.Groups,includeAllOverride);
         }catch(Exception){balance.Error="读取套餐额度失败。";}
         return balance;
     }
